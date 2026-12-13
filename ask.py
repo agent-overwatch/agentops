@@ -2,7 +2,7 @@
 task type's knowledge, a reviewer checks the answer against the same files, and one revision follows if needed.
 
     python ask.py --list                                          # the task types
-    python ask.py --type support --question-file q.md [--project PATH]
+    python ask.py --type support --question "one line" [--project PATH]      # or --question-file q.md
 
 Nothing in the project is changed: workers get a throwaway copy (ignored files such as .env are left out) and may only
 read it. Code changes go through loop.py instead."""
@@ -126,6 +126,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--type")
+    ap.add_argument("--question", help="a short request on one line")
     ap.add_argument("--question-file")
     ap.add_argument("--project")
     a = ap.parse_args()
@@ -136,10 +137,13 @@ def main():
             for name, task in cfg["task_types"].items():
                 print(f"{name}: {task['description']}")
             return
-        if not a.type or not a.question_file:
-            sys.exit("ask: --type and --question-file are needed (or --list)")
-        with open(a.question_file, encoding="utf-8") as f:
-            question = f.read().strip()
+        if not a.type or not (a.question or a.question_file):
+            sys.exit("ask: --type and --question or --question-file are needed (or --list)")
+        question = a.question
+        if a.question_file:
+            with open(a.question_file, encoding="utf-8") as f:
+                question = f.read()
+        question = question.strip()
         said, open_points = answer(cfg, a.type, question, a.project and os.path.abspath(a.project))
     except (RuntimeError, ValueError, OSError) as exc:
         sys.exit(f"ask: {exc}")
