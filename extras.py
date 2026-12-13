@@ -7,7 +7,7 @@ import shutil
 import subprocess
 
 HOME = os.path.expanduser("~")
-LEARNING = os.path.join(HOME, ".agentops", "learning")    # outside every project, so a worker's edits cannot reach it
+LEARNING = os.path.join(HOME, ".agentops", "learning")    # outside every project; workers are denied it, though a shell is never a wall
 LIMIT = 40_000   # characters per file: more than this crowds the task out of a cheap model's context
 DOCS = (".md", ".mdx", ".txt", ".rst", ".adoc", ".csv", ".json", ".yaml", ".yml")   # what gets copied
 COPY_LIMIT = 20_000_000   # bytes per knowledge base

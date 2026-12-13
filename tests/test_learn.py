@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 
@@ -66,3 +67,19 @@ def test_worktrees_share_their_projects_lessons(tmp_path, monkeypatch):
     git("commit", "-q", "--allow-empty", "-m", "i")
     git("worktree", "add", "-q", str(tmp_path / "wt"), "-b", "x")
     assert extras.project_key(str(tmp_path / "wt")) == extras.project_key(repo)
+
+
+def test_brackets_around_the_answer_do_not_lose_it():
+    answer_text = "See [1].\n" + json.dumps([RULE]) + "\nDone [see above]."
+    assert len(learn.suggestions(answer_text, {"00000001", "00000002"})) == 1
+
+
+def test_a_broken_opencode_database_is_left_out(tmp_path, monkeypatch):
+    repo = project(tmp_path, monkeypatch, "a", "b")
+    monkeypatch.setattr(learn.opencode, "sessions", lambda *a: (_ for _ in ()).throw(sqlite3.DatabaseError("locked")))
+    assert len(learn.digest(repo, 24)[1]) == 2
+
+
+def test_workers_may_not_touch_the_lessons():
+    with open(os.path.join(os.path.dirname(learn.__file__), "templates", "opencode.json"), encoding="utf-8") as f:
+        assert json.load(f)["permission"]["bash"]["*.agentops/learning*"] == "deny"

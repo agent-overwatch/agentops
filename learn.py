@@ -12,6 +12,7 @@ import glob
 import json
 import os
 import re
+import sqlite3
 import sys
 import tempfile
 import time
@@ -66,6 +67,7 @@ def _one_line(text, limit=300):
 def sessions(project, hours):
     """{session id: lines about it}, for sessions and worker runs that belong to the project."""
     key, now, keys, found = extras.project_key(project), time.time(), {}, {}
+    when = {}       # session id -> last activity
 
     def mine(path):
         if path and path not in keys:
@@ -77,11 +79,15 @@ def sessions(project, hours):
         if now - os.path.getmtime(path) <= hours * 3600:
             runs.append(dashboard.parse(path))
     tasks = claude_code.sessions(hours, now)
-    tasks.update(opencode.sessions(hours, now, {i for run in runs for i in run["opencode"]}))
+    try:
+        tasks.update(opencode.sessions(hours, now, {i for run in runs for i in run["opencode"]}))
+    except (sqlite3.Error, ValueError) as exc:          # busy, damaged or a changed layout: go on without it
+        print(f"learn: OpenCode sessions left out: {exc}", file=sys.stderr)
     for session, task in tasks.items():
         t = task["transcript"]
         if mine(t["cwd"]):
             found[session[-8:]] = [f"user: {_one_line(text)}" for text in t["prompts"][-30:]]
+            when[session[-8:]] = task["last"]
     for run in runs:
         short = str(run["session"] or "none")[-8:]
         if short not in found and not mine(run["worktree"]):
@@ -93,6 +99,7 @@ def sessions(project, hours):
         if "review" in run["title"].lower() and run["report"]:
             line += " | found: " + _one_line(readable(run["report"]), 600)
         found.setdefault(short, []).append(line)
+        when[short] = max(when.get(short, 0), run["start"] or 0)
     for path in glob.glob(os.path.join(dashboard.HERE, "logs", "loop-*.md")):
         if now - os.path.getmtime(path) > hours * 3600:
             continue
@@ -102,7 +109,8 @@ def sessions(project, hours):
         if tree and mine(tree[1]):
             message = re.search(r"(?m)^- message: (.*)$", text)
             found.setdefault(os.path.basename(path)[-18:-3], []).append(f"loop: {_one_line(message and message[1])}")
-    return {sid: lines for sid, lines in found.items() if lines}
+            when[os.path.basename(path)[-18:-3]] = os.path.getmtime(path)
+    return {sid: found[sid] for sid in sorted(found, key=lambda s: when.get(s, 0)) if found[sid]}    # oldest first
 
 
 def digest(project, hours):
@@ -115,13 +123,17 @@ def digest(project, hours):
 
 def suggestions(answer, known):
     """The model's answer, keeping only well-formed items backed by two real sessions."""
-    found = re.search(r"\[.*\]", answer, re.S)
-    try:
-        items = json.loads(found[0]) if found else []
-    except ValueError:
-        return []
+    items = []
+    for start in (m.start() for m in re.finditer(r"\[", answer)):     # text around the list may have brackets too
+        try:
+            value = json.JSONDecoder().raw_decode(answer, start)[0]
+        except ValueError:
+            continue
+        if isinstance(value, list) and any(isinstance(i, dict) for i in value):
+            items = value
+            break
     kept = []
-    for item in items if isinstance(items, list) else []:
+    for item in items:
         if not isinstance(item, dict) or item.get("kind") not in KINDS:
             continue
         evidence = sorted({str(e) for e in item.get("evidence") or []} & known)

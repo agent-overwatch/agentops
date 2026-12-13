@@ -14,6 +14,8 @@
       "git rebase*": "deny",
       "git commit*": "deny",
       "gh *": "deny",
+      "*.agentops/learning*": "deny",
+      "*.agentops\\learning*": "deny",
       "*.agentops/config.yaml*": "deny",
       "*.agentops\\config.yaml*": "deny",
       "az *": "deny",
