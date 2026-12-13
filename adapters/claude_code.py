@@ -5,7 +5,7 @@ import json
 import os
 import re
 
-from hosts import pr_links
+from hosts import may_open_pr, pr_links
 
 from .common import (CODING_COMMAND, ISSUE_COMMAND, LOG_LINES, describe, find_issue, folder, issue_link,
                      readable)
@@ -73,7 +73,7 @@ def tail(path):
                     t["edits"].append((dt.datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00")).timestamp(),
                                        edited))
                 command = str((block.get("input") or {}).get("command", ""))
-                if " pr " in command and block.get("id"):
+                if may_open_pr(command) and block.get("id"):
                     t["pending"][block["id"]] = command
                 for number, rest in ISSUE_COMMAND.findall(str((block.get("input") or {}).get("command", ""))):
                     named = re.search(r"(?:-R|--repo)[ =]([\w.-]+/[\w.-]+)", rest)

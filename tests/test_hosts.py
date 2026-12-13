@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import subprocess
@@ -144,3 +145,42 @@ def test_task_text_cannot_add_options_or_load_files(work):
     create = calls[-1]
     lines = create[create.index("--description") + 1:create.index("--work-items")]
     assert lines and not [line for line in lines if line.startswith(("-", "@"))]
+
+
+class Answers:
+    """Stands in for the network: records each request and returns the next answer."""
+
+    def __init__(self, monkeypatch, *answers):
+        self.sent, self.answers = [], list(answers)
+        monkeypatch.setenv("AZURE_DEVOPS_EXT_PAT", "not-a-real-token")
+        monkeypatch.setattr(hosts.urllib.request, "build_opener", lambda *handlers: self)
+
+    def open(self, request, timeout):
+        self.sent.append(request)
+        return io.BytesIO(json.dumps(self.answers.pop(0)).encode())
+
+
+def test_token_replaces_the_cli_for_pull_requests(monkeypatch):
+    web = Answers(monkeypatch, {"value": []}, {"pullRequestId": 8})
+    monkeypatch.setattr(hosts, "az", lambda *a, **k: pytest.fail("az was called"))
+    assert open_pr._azure(hosts.parse(WEB), "factory/x", "main",
+                          {"title": "t", "body": "--b", "verdict": "v", "work_item": "9"}).endswith("/pullrequest/8")
+    search, create = web.sent
+    assert search.full_url.startswith("https://dev.azure.com/acme/My%20Shop/_apis/git/repositories/api/pullrequests?")
+    body = json.loads(create.data)
+    assert (body["targetRefName"], body["workItemRefs"]) == ("refs/heads/main", [{"id": "9"}])
+
+
+def test_token_reads_state_and_goes_nowhere_else(monkeypatch):
+    web = Answers(monkeypatch, {"status": "active", "reviewers": [], "repository": {"project": {"id": "p1"}}},
+                  {"value": [{"status": "approved"}, {"status": "rejected"}]})
+    assert hosts.azure_state(WEB + "/pullrequest/12") == "active, 1 check failed"
+    assert "CodeReviewId%2Fp1%2F12" in web.sent[1].full_url
+    with pytest.raises(RuntimeError):
+        hosts.rest("https://example.com/acme", "_apis")
+    assert hosts._NoRedirect().redirect_request(None, None, 302, "", {}, "https://example.com") is None
+
+
+def test_addresses_printed_by_the_loop_reach_the_board():
+    out = f"ready: abc; pull request: {WEB}/pullrequest/3\nreport: x"
+    assert hosts.pr_links("python loop.py --repo r --task t", out, "x") == {WEB + "/pullrequest/3": "api!3"}

@@ -22,3 +22,4 @@ def no_real_settings(tmp_path, monkeypatch):
     """Tests never read this machine's settings (which may open pull requests) or write its ready markers."""
     monkeypatch.setattr(config, "PATH", str(tmp_path / "no-config.yaml"))
     monkeypatch.setattr(open_pr, "READY", str(tmp_path / "ready"))
+    monkeypatch.delenv("AZURE_DEVOPS_EXT_PAT", raising=False)

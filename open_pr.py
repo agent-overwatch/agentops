@@ -49,11 +49,6 @@ def _description(ready):
     return "\n\n".join(parts)
 
 
-def _value(text):
-    """`az` reads a leading "-" as an option and a leading "@" as a file to load: a space keeps it plain text."""
-    return " " + text if text.startswith(("-", "@")) else text
-
-
 def open_pr(worktree):
     """Returns the pull request's address. Raises RuntimeError with the reason when it will not or cannot."""
     try:
@@ -73,7 +68,7 @@ def open_pr(worktree):
     _run(worktree, "git", "push", "origin", f"refs/heads/{branch}:refs/heads/{branch}")
     if repo.host == "github":
         return _github(worktree, repo, branch, target, ready)
-    return _azure(worktree, repo, branch, target, ready)
+    return _azure(repo, branch, target, ready)
 
 
 def _github(worktree, repo, branch, target, ready):
@@ -88,15 +83,10 @@ def _github(worktree, repo, branch, target, ready):
     return out.strip().splitlines()[-1]
 
 
-def _azure(worktree, repo, branch, target, ready):
-    where = ["--organization", repo.org, "--project", repo.project, "--repository", repo.repo]
-    found = hosts.az("repos", "pr", "list", *where, "--source-branch", branch, "--status", "active")
-    if not found:
-        lines = [_value(line) for line in _description(ready).splitlines() if line.strip()]  # az joins them
-        item = ["--work-items", ready["work_item"]] if ready["work_item"] else []
-        found = [hosts.az("repos", "pr", "create", *where, "--source-branch", branch, "--target-branch", target,
-                          "--title", _value(ready["title"]), "--description", *lines, *item)]
-    return f"{repo.web}/pullrequest/{found[0]['pullRequestId']}"
+def _azure(repo, branch, target, ready):
+    number = hosts.find_pr(repo, branch) or hosts.create_pr(repo, branch, target, ready["title"],
+                                                           _description(ready), ready["work_item"])
+    return f"{repo.web}/pullrequest/{number}"
 
 
 def main():

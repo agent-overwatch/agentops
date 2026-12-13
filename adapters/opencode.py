@@ -5,7 +5,7 @@ import os
 import re
 import sqlite3
 
-from hosts import pr_links
+from hosts import may_open_pr, pr_links
 
 from .claude_code import role
 from .common import (CODING_COMMAND, ISSUE_COMMAND, LOG_LINES, describe, find_issue, folder, issue_link,
@@ -81,7 +81,7 @@ def summarize(db, row):
             for number, rest in ISSUE_COMMAND.findall(command):
                 named = re.search(r"(?:-R|--repo)[ =]([\w.-]+/[\w.-]+)", rest)
                 t["issue"] = (named and named[1], number)
-            if " pr " in command:
+            if may_open_pr(command):
                 t["prs"].update(pr_links(command, str(state.get("output", "")), t["cwd"]))
             if name == "question" and state.get("status") in ("pending", "running"):
                 t["stop"], t["tool"] = "tool_use", "AskUserQuestion"      # your_move's word for it
