@@ -5,6 +5,8 @@ import os
 import re
 import sqlite3
 
+from hosts import pr_links
+
 from .claude_code import role
 from .common import (CODING_COMMAND, ISSUE_COMMAND, LOG_LINES, describe, find_issue, folder, issue_link,
                      readable)
@@ -12,8 +14,6 @@ from .common import (CODING_COMMAND, ISSUE_COMMAND, LOG_LINES, describe, find_is
 DB = os.path.join(os.path.expanduser("~"), ".local", "share", "opencode", "opencode.db")
 WAITING = os.path.join(os.path.expanduser("~"), ".agentops", "opencode-waiting.jsonl")   # written by our plugin
 CACHE = {}   # session id -> ((newest part, newest message), summary)
-PR_COMMAND = re.compile(r"\b(gh pr create|az repos pr create)\b")
-PR_URL = re.compile(r"https://github\.com/[\w.-]+/([\w.-]+)/pull/(\d+)")
 
 
 def waiting():
@@ -81,9 +81,8 @@ def summarize(db, row):
             for number, rest in ISSUE_COMMAND.findall(command):
                 named = re.search(r"(?:-R|--repo)[ =]([\w.-]+/[\w.-]+)", rest)
                 t["issue"] = (named and named[1], number)
-            if PR_COMMAND.search(command):
-                for found in PR_URL.finditer(str(state.get("output", ""))):
-                    t["prs"][found[0]] = f"{found[1]}#{found[2]}"
+            if " pr " in command:
+                t["prs"].update(pr_links(command, str(state.get("output", "")), t["cwd"]))
             if name == "question" and state.get("status") in ("pending", "running"):
                 t["stop"], t["tool"] = "tool_use", "AskUserQuestion"      # your_move's word for it
                 t["say"] = "\n".join(str(q.get("question", "")) for q in inp.get("questions") or [])

@@ -9,6 +9,7 @@ import threading
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import dashboard  # noqa: E402
+import hosts  # noqa: E402
 from adapters import claude_code, common  # noqa: E402
 
 
@@ -201,7 +202,7 @@ def test_session_links_the_issue_it_is_on(tmp_path, monkeypatch):
     write(main, {"type": "user", "timestamp": "2026-01-01T00:00:00Z", "cwd": "C:/w", "message": {"content": "do issue #3"}})
     monkeypatch.setattr(claude_code, "CLAUDE", str(tmp_path / "claude"))
     monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
-    monkeypatch.setattr(common, "repo_of", lambda cwd: "me/here" if cwd == "C:/w" else None)
+    monkeypatch.setattr(common, "repo_of", lambda cwd: hosts.parse("https://github.com/me/here") if cwd == "C:/w" else None)
 
     def issue():
         write(main, assistant("tool_use", text("ok")))

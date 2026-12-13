@@ -103,6 +103,21 @@ with any model it offers. `--remove` takes them out. The board shows OpenCode se
 GitHub Copilot models need the account signed in to OpenCode to have a Copilot licence.
 With `roles.final.harness: opencode`, the whole loop runs without Claude.
 
+## Pull requests: GitHub and Azure DevOps
+
+The host is read from each repository's `origin` address. Sign in yourself with `gh auth login`, or with `az login`
+after installing the Azure CLI and `az extension add --name azure-devops`. AgentOps stores no token.
+
+- `pull_requests: ask` (default): a ready task prints the command, `python open_pr.py --worktree PATH`.
+- `pull_requests: auto`: the branch is pushed and the pull request opened as soon as the task is ready.
+- Only a branch that passed checks, gate and final review, unchanged since. Never the default branch, never a force
+  push, never an approval or merge. Workers cannot run `git push`, `gh`, `az` or `open_pr.py`.
+- Link a work item with `work_item: 123` in the task header, or write `AB#123` in the task.
+- The dashboard links work items and pull requests, and shows the state of Azure DevOps pull requests.
+- `python <agentops>/hosts.py`, run inside an Azure repository, lists the project's repositories.
+
+Azure DevOps support is tested against sample data only, not yet against a real organisation. TFVC is not supported.
+
 ## Licence
 
 MIT. `templates/ponytail.md` is from [ponytail](https://github.com/DietrichGebert/ponytail), MIT, see

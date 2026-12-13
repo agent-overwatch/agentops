@@ -1,29 +1,20 @@
 """What every harness adapter shares: log lines, issue links and repository names."""
 import re
-import subprocess
+
+import hosts
+from hosts import repo_of
 
 LOG_LINES = 200
 ISSUE_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)")
-ISSUE_WORDS = re.compile(r"(?:\bissue #?|\(#|\b(?:closes|fixes) #)(\d+)", re.I)
-ISSUE_COMMAND = re.compile(r"(?m)(?:^|&&|;)[ \t]*gh issue (?:view|comment|edit|close|reopen|develop) #?(\d+)([^\n;&|]*)")
+ISSUE_WORDS = re.compile(r"(?:\bissue #?|\(#|\b(?:closes|fixes) #|\bAB#|\bwork item #?|_workitems/edit/)(\d+)", re.I)
+# (number, rest of the command): `gh issue ...` and `az boards work-item ...`
+ISSUE_COMMAND = re.compile(r"(?m)(?:^|&&|;)[ \t]*(?:gh issue (?:view|comment|edit|close|reopen|develop) #?"
+                           r"|az boards work-item (?:show|update)\b[^\n;&|]*?--id[ =])(\d+)([^\n;&|]*)")
 CODING_COMMAND = re.compile(r"\b(pytest|npm (run )?test|git commit)\b")
-REPOS = {}   # folder -> "owner/name" of its origin on GitHub, or None
-
-
-def repo_of(cwd):
-    if cwd not in REPOS:
-        try:
-            url = subprocess.run(["git", "-C", cwd, "remote", "get-url", "origin"], capture_output=True, text=True,
-                                 check=False, timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
-        except (OSError, subprocess.SubprocessError, TypeError):
-            url = ""
-        found = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?\s*$", url)
-        REPOS[cwd] = found and found[1]
-    return REPOS[cwd]
 
 
 def find_issue(text):
-    """(repo or None, number) of the last issue the text names, else None."""
+    """(repo or None, number) of the last issue or work item the text names, else None."""
     for pattern in (ISSUE_URL, ISSUE_WORDS):
         found = pattern.findall(text)
         if found:
@@ -31,9 +22,11 @@ def find_issue(text):
 
 
 def issue_link(t):
-    repo, number = t["issue"] or (None, None)
-    repo = number and (repo or repo_of(t["cwd"]))
-    return {"url": f"https://github.com/{repo}/issues/{number}", "label": f"{repo.split('/')[-1]}#{number}"} if repo else None
+    name, number = t["issue"] or (None, None)
+    if not number:
+        return None
+    repo = hosts.parse(f"https://github.com/{name}") if name else repo_of(t["cwd"])
+    return {"url": hosts.work_item_url(repo, number), "label": f"{repo.name.split('/')[-1]}#{number}"} if repo else None
 
 
 def describe(tool, inp):

@@ -31,6 +31,7 @@ def load_task(path):
         "forbidden": split(head.get("forbidden", "")),
         "checks": split(head.get("checks", ""), " | "),
         "finish": split(head.get("finish", ""), " | "),
+        "work_item": head.get("work_item", "").lstrip("#"),
         "tier": head.get("tier", "free"),
         "skills": split(head.get("skills", "")),
         "body": body.strip(),

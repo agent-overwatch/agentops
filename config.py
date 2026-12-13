@@ -19,7 +19,7 @@ def _models(where, value):
 def load():
     with open(os.path.join(HERE, "models.json"), encoding="utf-8") as f:
         cfg = json.load(f)
-    cfg.update(final={"harness": "claude-code", "model": "opus"}, budget=2.50)
+    cfg.update(final={"harness": "claude-code", "model": "opus"}, budget=2.50, pull_requests="ask")
     if not os.path.isfile(PATH):
         return cfg
     import yaml                          # only needed once there is a settings file
@@ -44,5 +44,8 @@ def load():
         if harness == "opencode" and "models" not in final:
             raise ValueError(f"{PATH}: roles.final needs models when its harness is opencode")
         cfg["final"] = {"harness": harness, "model": _models("roles.final.models", final.get("models", ["opus"]))[0]}
+    cfg["pull_requests"] = user.get("pull_requests", "ask")
+    if cfg["pull_requests"] not in ("ask", "auto"):
+        raise ValueError(f"{PATH}: pull_requests must be ask or auto")
     cfg["budget"] = float((user.get("limits") or {}).get("openrouter_daily_usd", cfg["budget"]))
     return cfg

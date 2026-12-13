@@ -17,6 +17,8 @@ import sys
 import config
 import finish
 import gate
+import hosts
+import open_pr
 from taskfile import load_task
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -73,6 +75,18 @@ def _gate_message(report):
     return " ".join(parts)
 
 
+def publish(worktree, task, verdict_text):
+    """Marks the branch ready for open_pr.py and, with pull_requests: auto, opens the pull request. A failure here
+    leaves the task ready: the commit is on its branch."""
+    try:
+        open_pr.mark_ready(worktree, task, verdict_text)
+        if config.load()["pull_requests"] != "auto":
+            return f" (to open the pull request: python open_pr.py --worktree {worktree})"
+        return f"; pull request: {open_pr.open_pr(worktree)}"
+    except Exception as exc:                      # noqa: BLE001 - say why, keep the result
+        return f"; no pull request: {exc}"
+
+
 def run_loop(repo, task_path, tier, final_model, worker, review, verdict):
     """Returns (status, message), status "ready" or "blocked". Always writes a report."""
     repo = os.path.abspath(repo)
@@ -91,7 +105,7 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict):
         if _git(repo, "branch", "--list", branch).strip() or os.path.isdir(worktree):
             raise _Blocked(f"worktree: {branch} or {worktree} already exists")
         os.makedirs(os.path.dirname(worktree), exist_ok=True)
-        _git(repo, "worktree", "add", worktree, "-b", branch, "--no-track", "origin/main")
+        _git(repo, "worktree", "add", worktree, "-b", branch, "--no-track", hosts.base_branch(repo))
         base = _git(worktree, "rev-parse", "HEAD")
         step = "worker"
         ok, text = worker(worktree, task_path, tier, None)
@@ -125,6 +139,7 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict):
         if first != "VERDICT: PASS":
             raise _Blocked("verdict: " + (verdict_text.strip() or "empty"))
         status, message = "ready", f"ready: {detail.strip()}"
+        message += publish(worktree, task, verdict_text)
     except _Blocked as exc:
         status, message = "blocked", str(exc)
     except Exception as exc:                      # noqa: BLE001 - any failure blocks the loop
@@ -164,7 +179,7 @@ def real_worker(worktree, task_path, tier, notes):
 
 def real_review(worktree):
     r = subprocess.run([sys.executable, os.path.join(HERE, "review.py"), "--worktree", worktree,
-                        "--base", "origin/main"], capture_output=True, text=True, encoding="utf-8",
+                        "--base", hosts.base_branch(worktree)], capture_output=True, text=True, encoding="utf-8",
                        errors="replace")
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout).strip() or "review.py failed")
@@ -178,7 +193,7 @@ def real_verdict(worktree, task, model):
     with open(os.path.join(agentops, "task.md"), "w", encoding="utf-8") as f:
         f.write(task["body"])
     # three dots: from where the branch started, so later merges to main do not show up as deletions
-    diff = subprocess.run(["git", "-C", worktree, "diff", "origin/main...HEAD"], capture_output=True, text=True,
+    diff = subprocess.run(["git", "-C", worktree, "diff", hosts.base_branch(worktree) + "...HEAD"], capture_output=True, text=True,
                           encoding="utf-8", errors="replace")
     if diff.returncode != 0:
         raise RuntimeError((diff.stderr or diff.stdout).strip() or "git diff failed")

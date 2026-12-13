@@ -14,6 +14,7 @@ import time
 import urllib.parse
 
 import config
+import hosts
 from adapters import claude_code, opencode
 from adapters.claude_code import TAILS, your_move
 from adapters.common import LOG_LINES, describe, folder, readable
@@ -215,7 +216,10 @@ def read_state(hours):
             task["edits"] += t["edits"]
             if t["model"]:
                 add_claude(claude, t)
-        task["prs"] = [{"url": url, "label": label} for url, label in prs.items()]
+        task["prs"] = []
+        for url, label in prs.items():
+            status = hosts.pr_state(url)
+            task["prs"].append({"url": url, "label": f"{label} ({status})" if status else label})
     for st, run in runs:
         if run["start"] is None:
             continue
@@ -349,7 +353,7 @@ const link = (url, label) => `<a href="${esc(url)}" target="_blank" rel="noopene
 const links = t => (t.issue ? link(t.issue.url, 'issue ' + t.issue.label) : '') +
   t.prs.slice(-3).map(p => link(p.url, 'PR ' + p.label)).join('');
 const busy = t => t.state === 'working' || t.busy > 0;
-const repoOf = t => (t.issue || t.prs.at(-1))?.label.split('#')[0] || t.project;   // worktree folders make poor tags
+const repoOf = t => (t.issue || t.prs.at(-1))?.label.split(/[#!]/)[0] || t.project;   // worktree folders make poor tags
 const tags = t => [...new Set([repoOf(t), t.issue && '#' + t.issue.url.split('/').at(-1)].filter(Boolean))];
 const chips = t => (t.id ? `<button class="chip" data-copy="${esc(t.id)}" title="Copy session ID">${esc(t.id.slice(0, 4))}</button>` : '') +
   (t.harness ? `<span class="chip">${esc(t.harness)}</span>` : '') +

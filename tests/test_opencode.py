@@ -7,6 +7,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import dashboard  # noqa: E402
+import hosts  # noqa: E402
 from adapters import claude_code, common, opencode  # noqa: E402
 
 
@@ -39,7 +40,7 @@ def board(tmp_path, monkeypatch, parts, **more):
     monkeypatch.setattr(opencode, "CACHE", {})
     monkeypatch.setattr(claude_code, "CLAUDE", str(tmp_path / "none"))
     monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
-    monkeypatch.setattr(common, "repo_of", lambda cwd: "me/shop")
+    monkeypatch.setattr(common, "repo_of", lambda cwd: hosts.parse("https://github.com/me/shop"))
     os.makedirs(tmp_path / "logs", exist_ok=True)
     (tmp_path / "logs" / "w-20260101-000000.jsonl").write_text(json.dumps({"sessionID": "ses_worker"}) + "\n")
 

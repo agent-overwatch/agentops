@@ -5,6 +5,8 @@ import json
 import os
 import re
 
+from hosts import pr_links
+
 from .common import (CODING_COMMAND, ISSUE_COMMAND, LOG_LINES, describe, find_issue, folder, issue_link,
                      readable)
 
@@ -19,7 +21,7 @@ def add_skills(t, names):
 def tail(path):
     """Feeds the new complete lines of a Claude Code transcript into its running summary."""
     t = TAILS.setdefault(path, {"offset": 0, "start": None, "model": None, "title": None, "events": [], "tools": 0,
-                                "out": {}, "in": {}, "stop": None, "say": "", "asked": "", "tool": "", "skills": [], "edits": [], "prs": {},
+                                "out": {}, "in": {}, "stop": None, "say": "", "asked": "", "tool": "", "skills": [], "edits": [], "prs": {}, "pending": {},
                                 "issue": None, "cwd": None, "reviewing": False, "coded": False})
     with open(path, "rb") as f:
         f.seek(t["offset"])
@@ -44,6 +46,11 @@ def tail(path):
         attached = e.get("attachment") or {}
         if attached.get("type") == "invoked_skills":          # re-attached after a context summary
             add_skills(t, [s.get("name") for s in attached.get("skills") or []])
+        if e.get("type") == "user" and isinstance(msg.get("content"), list):
+            for block in msg["content"]:       # the output of a command that may have opened a pull request
+                command = t["pending"].pop(block.get("tool_use_id"), None) if isinstance(block, dict) else None
+                if command:
+                    t["prs"].update(pr_links(command, str(block.get("content")).replace('\\"', '"'), t["cwd"]))
         if e.get("type") == "user":
             add_skills(t, re.findall(r"<command-name>/?([\w:-]+)</command-name>", msg.get("content"))
                        if isinstance(msg.get("content"), str) and "<command-message>" in msg["content"] else [])
@@ -65,6 +72,9 @@ def tail(path):
                 if edited and e.get("timestamp"):
                     t["edits"].append((dt.datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00")).timestamp(),
                                        edited))
+                command = str((block.get("input") or {}).get("command", ""))
+                if " pr " in command and block.get("id"):
+                    t["pending"][block["id"]] = command
                 for number, rest in ISSUE_COMMAND.findall(str((block.get("input") or {}).get("command", ""))):
                     named = re.search(r"(?:-R|--repo)[ =]([\w.-]+/[\w.-]+)", rest)
                     t["issue"] = (named and named[1], number)

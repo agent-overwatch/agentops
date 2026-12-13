@@ -20,5 +20,7 @@ roles:
     # harness: opencode                       # to finish without Claude:
     # models: [github-copilot/gpt-6.2-sol]
 
+pull_requests: ask              # "auto": push and open one when checks, gate and final review have all passed
+
 limits:
   openrouter_daily_usd: 2.50                  # a warning, not a stop
