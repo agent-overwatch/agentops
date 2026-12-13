@@ -1,0 +1,245 @@
+"""Run a cheap/free coding model (OpenCode + OpenRouter or Ollama) on one task inside a git worktree.
+
+    python run_worker.py --worktree C:/path/to/worktree --task tasks/x.md [--tier free] [--notes review.md]
+                         [--timeout 2400]
+
+What it does:
+  1. puts the permission policy (templates/opencode.json) into the worktree and hides it and .agentops/ from git
+  2. copies the task (and review notes, for a revision round) to <worktree>/.agentops/
+  3. runs `opencode run` headless with the tier's first model; on a stall (no progress for --stall seconds),
+     a rate limit or a provider error it moves to the next model in the tier
+  4. logs every event to logs/<task>-<time>.jsonl and prints tokens, cost and duration
+  5. runs gate.py (scope, secrets, the task's checks) and prints the result
+  6. writes logs/<task>-<time>.result.md: status, worker summary, gate, checks, cost; the readable record of the run
+The worker never commits or pushes; Claude reviews the diff and decides.
+"""
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+import config
+import gate
+from taskfile import load_task
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MODELS = config.load()
+RULES = """You are a coding worker on a team. A reviewer (Claude) wrote the task and will review your diff.
+
+Rules:
+- Read .agentops/task.md first and follow it exactly. If .agentops/review.md exists, it lists problems from the
+  last review: fix every one of them.
+- Only change files the task allows. Never touch git (no commit, push, checkout, reset) - the reviewer does that.
+- Never read, print or write secrets, .env files or anything outside this folder. No network access.
+- Write the tests the task asks for, run the task's check commands yourself, and keep fixing until they pass.
+- Prefer small, readable code that matches the existing style. Do not delete or weaken existing tests.
+- When finished, reply with: a short summary, the files you changed, and the output of the final check run.
+"""
+# Ponytail (github.com/DietrichGebert/ponytail): smallest complete change, no extras nobody asked for
+PONYTAIL = "\n" + open(os.path.join(HERE, "templates", "ponytail.md"), encoding="utf-8").read()
+
+
+def prepare(worktree, task, notes):
+    shutil.copy(os.path.join(HERE, "templates", "opencode.json"), os.path.join(worktree, "opencode.json"))
+    cfg_path = os.path.join(worktree, "opencode.json")
+    cfg = json.load(open(cfg_path, encoding="utf-8"))
+    cfg["small_model"] = MODELS["helper_model"]
+    json.dump(cfg, open(cfg_path, "w", encoding="utf-8"), indent=2)
+    exclude = subprocess.run(["git", "-C", worktree, "rev-parse", "--git-path", "info/exclude"],
+                             capture_output=True, text=True).stdout.strip()
+    if not os.path.isabs(exclude):
+        exclude = os.path.join(worktree, exclude)
+    os.makedirs(os.path.dirname(exclude), exist_ok=True)
+    have = open(exclude, encoding="utf-8").read() if os.path.exists(exclude) else ""
+    with open(exclude, "a", encoding="utf-8") as f:
+        for line in ("opencode.json", ".agentops/"):
+            if line not in have.split():
+                f.write(line + "\n")
+    ao = os.path.join(worktree, ".agentops")
+    os.makedirs(ao, exist_ok=True)
+    shutil.copy(task["path"], os.path.join(ao, "task.md"))
+    review = os.path.join(ao, "review.md")
+    if notes:
+        shutil.copy(notes, review)
+    elif os.path.exists(review):
+        os.remove(review)
+
+
+def run_model(model, worktree, prompt, log_path, timeout, stall, meta):
+    """Returns (status, summary) with status 'done', 'stalled', 'error' or 'timeout'."""
+    # The full prompt goes in a file: on Windows the command runs through cmd.exe, which cuts an argument at the
+    # first line break, so the message itself must be a single line.
+    prompt_file = os.path.join(worktree, ".agentops", "prompt.md")
+    with open(prompt_file, "w", encoding="utf-8") as f:
+        f.write(prompt)
+    message = ("Read the attached file .agentops/prompt.md: it contains your rules and your task. "
+               "Do the task now using your tools, then reply with the summary it asks for.")
+    cmd = ["opencode", "run", "-m", model, "--dir", worktree, "--auto", "--format", "json",
+           "--file", prompt_file, "--", message]
+    env = gate.safe_env()
+    env.update({k: v for k, v in os.environ.items() if k.startswith("OPENROUTER_")})
+    stats = {"cost": 0.0, "input": 0, "output": 0, "steps": 0, "tools": 0, "text": "", "errors": []}
+    last_progress = [time.time()]
+    t0 = time.time()
+    with open(log_path, "a", encoding="utf-8") as log:
+        log.write(json.dumps({"type": "agentops_start", "model": model, "at": dt.datetime.now().isoformat(), **meta}) + "\n")
+        log.flush()
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, encoding="utf-8", errors="replace", env=env, shell=(os.name == "nt"))
+
+        def read_err():
+            for line in p.stderr:
+                if re.search(r"rate-limited|429|requires more credits|APICallError|ECONNRESET", line):
+                    stats["errors"].append(line.strip()[:240])
+        threading.Thread(target=read_err, daemon=True).start()
+
+        def reader():
+            for line in p.stdout:
+                log.write(line)
+                log.flush()                 # dashboard.py follows the log while the worker runs
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                last_progress[0] = time.time()
+                if e.get("type") == "error":
+                    stats["errors"].append(str(((e.get("error") or {}).get("data") or {}).get("message"))[:240])
+                part = e.get("part") or {}
+                kind = part.get("type")
+                if kind == "step-finish":
+                    stats["steps"] += 1
+                    stats["cost"] += part.get("cost") or 0
+                    tk = part.get("tokens") or {}
+                    stats["input"] += tk.get("input") or 0
+                    stats["output"] += tk.get("output") or 0
+                elif kind == "tool":
+                    stats["tools"] += 1
+                elif kind == "text":
+                    stats["text"] = part.get("text", "")
+        th = threading.Thread(target=reader, daemon=True)
+        th.start()
+        status = "done"
+        while p.poll() is None:
+            time.sleep(2)
+            if time.time() - t0 > timeout:
+                status = "timeout"
+            elif time.time() - last_progress[0] > stall:
+                status = "stalled"
+            else:
+                continue
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True) if os.name == "nt" \
+                else p.kill()
+            break
+        th.join(timeout=10)
+        if status == "done" and (p.returncode or stats["steps"] == 0):
+            status = "error"
+        elif status == "done" and stats["tools"] == 0:
+            status = "no-work"          # answered without using any tool: treat as a failed attempt
+        stats["seconds"] = round(time.time() - t0)
+        log.write(json.dumps({"type": "agentops_end", "model": model, "status": status, **{k: v for k, v in stats.items() if k != "text"}}) + "\n")
+    return status, stats
+
+
+def main():
+    for stream in (sys.stdout, sys.stderr):      # worker summaries contain arrows etc.; Windows defaults to cp1252
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--worktree", required=True)
+    ap.add_argument("--task", required=True)
+    ap.add_argument("--tier", default=None)
+    ap.add_argument("--notes", default=None, help="review notes for a revision round")
+    ap.add_argument("--timeout", type=int, default=2400)
+    ap.add_argument("--stall", type=int, default=300, help="seconds without any event before trying the next model")
+    ap.add_argument("--no-ponytail", action="store_true", help="leave the ponytail rules out (benchmarks)")
+    a = ap.parse_args()
+    task = load_task(a.task)
+    worktree = os.path.abspath(a.worktree)
+    tier = a.tier or task["tier"]
+    prepare(worktree, task, a.notes)
+    os.makedirs(os.path.join(HERE, "logs"), exist_ok=True)
+    slug = re.sub(r"[^a-z0-9]+", "-", os.path.splitext(os.path.basename(a.task))[0].lower())
+    log_path = os.path.join(HERE, "logs", f"{slug}-{dt.datetime.now():%Y%m%d-%H%M%S}.jsonl")
+    # the task goes into the prompt itself: weaker models often won't open a file they're only pointed at
+    prompt = RULES + ("" if a.no_ponytail else PONYTAIL) + "\n\n# Your task (also saved as .agentops/task.md)\n\n" + task["body"]
+    if a.notes:
+        prompt += ("\n\n# Fix these problems from the last review (also in .agentops/review.md)\n\n"
+                   + open(a.notes, encoding="utf-8").read())
+    prompt += "\n\nStart working now: use your tools to edit files and run the checks. Do not just acknowledge."
+    total = 0.0
+    final = None
+    runs = []
+    started = time.time()
+    for model in MODELS["tiers"][tier]:
+        print(f"worker: {model} ...", flush=True)
+        status, st = run_model(model, worktree, prompt, log_path, a.timeout, a.stall,
+                               {"title": task["title"], "worktree": worktree, "revision": bool(a.notes),
+                                # what dashboard.py needs to stop or re-run this run
+                                "pid": os.getpid(), "task": os.path.abspath(a.task), "tier": tier,
+                                "notes": a.notes and os.path.abspath(a.notes), "ponytail": not a.no_ponytail,
+                                "session": os.environ.get("AGENTOPS_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID"),
+                                "skills": task["skills"] + ([] if a.no_ponytail else ["ponytail"])})
+        total += st["cost"]
+        print(f"worker: {model} -> {status} in {st['seconds']}s, {st['steps']} steps, {st['tools']} tool calls, "
+              f"{st['input']:,} in / {st['output']:,} out tokens, ${st['cost']:.4f}", flush=True)
+        runs.append(f"{model}: {status}, {st['seconds']}s, {st['tools']} tool calls, ${st['cost']:.4f}")
+        for e in st["errors"][:3]:
+            print(f"   provider: {e}")
+        if status == "done":
+            final = st
+            break
+    print(f"worker: total cost ${total:.4f}; log {log_path}")
+    if final and final["text"]:
+        print("---- worker summary ----\n" + final["text"].strip()[:3000] + "\n------------------------")
+    report = gate.run(worktree, task)
+    with open(log_path, "a", encoding="utf-8") as log:
+        log.write(json.dumps({"type": "agentops_gate", "ok": bool(final) and report["ok"]}) + "\n")
+    print(f"GATE {'PASS' if report['ok'] else 'FAIL'}: {len(report['files'])} files changed")
+    for f in report["files"]:
+        print(f"   {f}")
+    for s in report["scope"] + [f"SECRET? {x}" for x in report["secrets"]]:
+        print(f"   ! {s}")
+    for c in report["checks"]:
+        print(f"   {'ok  ' if c['ok'] else 'FAIL'} {c['cmd']}")
+        if not c["ok"]:
+            print("        " + "\n        ".join(c["tail"][-15:]))
+    result_path = write_result(log_path, a, task, final, report, runs, total, time.time() - started)
+    print(f"result: {result_path}")
+    sys.exit(0 if (final and report["ok"]) else 1)
+
+
+def write_result(log_path, a, task, final, report, runs, total, seconds):
+    """Writes <log>.result.md next to the event log: a short record the lead agent can read after the run."""
+    ok = bool(final) and report["ok"]
+    status = "PASS" if ok else ("FAIL: worker did not finish" if not final else "FAIL: gate")
+    lines = [f"# {task['title']}", "",
+             f"- status: **{status}**",
+             f"- task: `{a.task}`" + (f" (revision round, notes `{a.notes}`)" if a.notes else ""),
+             f"- worktree: `{os.path.abspath(a.worktree)}`",
+             f"- finished: {dt.datetime.now():%Y-%m-%d %H:%M}, {seconds / 60:.1f} min, total ${total:.4f}",
+             f"- event log: `{log_path}`", "", "## Models"] + [f"- {r}" for r in runs] + [
+             "", f"## Gate: {'PASS' if report['ok'] else 'FAIL'}, {len(report['files'])} files changed"]
+    lines += [f"- {f}" for f in report["files"]]
+    lines += [f"- ! {x}" for x in report["scope"]] + [f"- ! SECRET? {x}" for x in report["secrets"]]
+    lines += ["", "## Checks"]
+    for c in report["checks"]:
+        lines.append(f"- {'ok' if c['ok'] else 'FAIL'}: `{c['cmd']}`")
+        if not c["ok"]:
+            lines += ["", "```"] + c["tail"][-15:] + ["```", ""]
+    lines += ["", "## Worker summary", "", (final["text"].strip()[:3000] if final and final["text"] else "(none)")]
+    lines += ["", "## Next", "", "Review the diff in the worktree." if ok else
+              "Read the failures above, then write review notes and run a revision round with --notes."]
+    path = log_path[:-len(".jsonl")] + ".result.md"
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return path
+
+
+if __name__ == "__main__":
+    main()

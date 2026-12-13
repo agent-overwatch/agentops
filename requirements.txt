@@ -1,0 +1,1 @@
+PyYAML>=6   # only needed if you use ~/.agentops/config.yaml

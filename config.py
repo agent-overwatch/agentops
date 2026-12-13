@@ -1,0 +1,48 @@
+"""Settings: models.json, with ~/.agentops/config.yaml (config.example.yaml) laid over it. The file is read only from
+the user's home folder, never from a repository, and holds no keys."""
+import json
+import os
+import re
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PATH = os.path.join(os.path.expanduser("~"), ".agentops", "config.yaml")
+MODEL_NAME = re.compile(r"[\w.~:@-]+(/[\w.~:@-]+)*")     # a name reaches cmd.exe, so nothing else gets in
+HARNESSES = {"coder": ("opencode",), "reviewer": ("opencode",), "final": ("claude-code", "opencode")}
+
+
+def _models(where, value):
+    if not isinstance(value, list) or not value or not all(isinstance(m, str) and MODEL_NAME.fullmatch(m) for m in value):
+        raise ValueError(f"{PATH}: {where} must be a list of model names")
+    return value
+
+
+def load():
+    with open(os.path.join(HERE, "models.json"), encoding="utf-8") as f:
+        cfg = json.load(f)
+    cfg.update(final={"harness": "claude-code", "model": "opus"}, budget=2.50)
+    if not os.path.isfile(PATH):
+        return cfg
+    import yaml                          # only needed once there is a settings file
+    with open(PATH, encoding="utf-8") as f:
+        user = yaml.safe_load(f) or {}
+    roles = user.get("roles") or {}
+    for name, supported in HARNESSES.items():
+        harness = (roles.get(name) or {}).get("harness", supported[0])
+        if harness not in supported:
+            raise ValueError(f"{PATH}: roles.{name}.harness must be one of {', '.join(supported)}")
+    coder, reviewer, final = (roles.get(k) or {} for k in ("coder", "reviewer", "final"))
+    if "models" in coder:                # one list for every ordinary tier; "tiers" below can still name others
+        models = _models("roles.coder.models", coder["models"])
+        cfg["tiers"].update(free=models, cheap=models, strong=models)
+        cfg["helper_model"] = models[-1]
+    for tier, models in (coder.get("tiers") or {}).items():
+        cfg["tiers"][tier] = _models(f"roles.coder.tiers.{tier}", models)
+    if "models" in reviewer:
+        cfg["tiers"]["review"] = _models("roles.reviewer.models", reviewer["models"])
+    if final:
+        harness = final.get("harness", "claude-code")
+        if harness == "opencode" and "models" not in final:
+            raise ValueError(f"{PATH}: roles.final needs models when its harness is opencode")
+        cfg["final"] = {"harness": harness, "model": _models("roles.final.models", final.get("models", ["opus"]))[0]}
+    cfg["budget"] = float((user.get("limits") or {}).get("openrouter_daily_usd", cfg["budget"]))
+    return cfg

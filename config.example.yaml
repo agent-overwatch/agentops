@@ -1,0 +1,24 @@
+# AgentOps settings. Copy to ~/.agentops/config.yaml. Anything left out keeps the built-in value (models.json).
+# Model names are the ones `opencode models` lists. Keys and sign-ins stay in each tool; never put them here.
+
+roles:
+  coder:
+    harness: opencode
+    models:                                   # tried in order
+      - openrouter/deepseek/deepseek-v4.1-flash-1017
+      - openrouter/~z-ai/glm-flash-latest
+    # tiers:                                  # named variants, picked by a task's "tier:"
+    #   strong: [github-copilot/gpt-6.2-sol]  # GPT-6 through your GitHub Copilot sign-in in OpenCode
+
+  reviewer:
+    harness: opencode
+    models: [openrouter/deepseek/deepseek-v4.1-flash-1017]
+
+  final:                                      # the last verdict before a task is "ready"
+    harness: claude-code
+    models: [opus]
+    # harness: opencode                       # to finish without Claude:
+    # models: [github-copilot/gpt-6.2-sol]
+
+limits:
+  openrouter_daily_usd: 2.50                  # a warning, not a stop
