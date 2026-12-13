@@ -11,6 +11,15 @@ session.
 - Claude Code, for the default final review (or set `roles.final.harness: opencode`)
 - `gh`, optional, for issue links
 
+## Set it up
+
+```
+git clone https://github.com/agent-overwatch/agentops
+cd agentops
+python install.py --copilot      # or without --copilot for OpenRouter and Claude Code
+```
+It prints what is still missing and never signs in for you. Or ask a coding agent to "set this up using AGENTS.md".
+
 ## How it works
 
 ```

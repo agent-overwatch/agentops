@@ -1,0 +1,22 @@
+# Everything on your GitHub Copilot sign-in in OpenCode: nothing goes to OpenRouter or Claude.
+# `python install.py --copilot` copies this to ~/.agentops/config.yaml. `opencode models github-copilot` lists the names
+# your licence offers. Premium models use more of your Copilot allowance.
+
+roles:
+  coder:
+    harness: opencode
+    models: [github-copilot/claude-haiku-5.5, github-copilot/gpt-6-luna]      # tried in order
+  reviewer:
+    harness: opencode
+    models: [github-copilot/gpt-6-luna, github-copilot/claude-haiku-5.5]
+  final:
+    harness: opencode
+    models: [github-copilot/gpt-6.2-sol]
+
+pull_requests: ask              # "auto": push and open one when checks, gate and final review have all passed
+
+# azure_devops:
+#   token: ""                   # personal access token, scope Code: read and write. Leave out to use `az login`.
+
+# knowledge_bases:              # names that roles and tasks can use
+#   billing: C:/docs/billing/index.md
