@@ -1,0 +1,37 @@
+# Contributing
+
+Bug reports, ideas and pull requests are welcome. Start with an issue labelled `good first issue`, or open one to say
+what you want to change before doing a large piece of work.
+
+## Set up
+
+```
+git clone https://github.com/agent-overwatch/agentops
+cd agentops
+python -m pip install -r requirements.txt pytest ruff
+```
+You do not need any model sign-in to run the tests.
+
+## Before a pull request
+
+```
+python -m ruff check --select F .
+python -m pytest -q tests
+```
+
+- Keep the change small and focused, and add a test for new logic.
+- AgentOps runs model-written code and can publish branches. If you touch permissions, credentials, shell commands,
+  `gate.py` or `open_pr.py`, say in the pull request what stops misuse.
+- Never put keys, tokens or private documents in code, tests or issues.
+
+## Where things are
+
+| File | What it does |
+|---|---|
+| `loop.py`, `run_worker.py`, `review.py` | The task run: worker, review, gate, final verdict |
+| `gate.py`, `finish.py` | File, secret and check rules; the commit |
+| `dashboard.py`, `adapters/` | The live view; one adapter per harness |
+| `hosts.py`, `open_pr.py` | GitHub and Azure DevOps |
+| `config.py`, `extras.py` | Settings; skills and knowledge |
+
+By contributing you agree that your work is under the MIT licence.
