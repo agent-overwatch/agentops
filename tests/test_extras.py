@@ -68,3 +68,23 @@ def test_final_review_prompt_gets_its_list(tmp_path, monkeypatch, project):
     monkeypatch.setattr(loop.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
     loop.real_verdict(str(project), {"body": "b"}, None)
     assert "GET /items" in seen[0] and seen[0].startswith("You are the final reviewer")
+
+
+def test_knowledge_base_gives_the_index_and_a_copy_of_the_documents(tmp_path, project):
+    base = tmp_path / "payments"
+    for path, text in (("index.md", "- refunds: rules/refunds.md"), ("rules/refunds.md", "30 days"),
+                       (".env", "KEY=x"), ("tool.exe", "x")):
+        (base / path).parent.mkdir(parents=True, exist_ok=True)
+        (base / path).write_text(text, encoding="utf-8")
+    text = extras.prompt_text({"skills": [], "knowledge": [], "knowledge_bases": [str(base / "index.md")]}, str(project))
+    copy = project / ".agentops" / "kb" / "1-payments"
+    assert "refunds: rules/refunds.md" in text and "30 days" not in text
+    assert (copy / "rules" / "refunds.md").read_text(encoding="utf-8") == "30 days"
+    assert not (copy / ".env").exists() and not (copy / "tool.exe").exists()
+    extras.prompt_text({"skills": [], "knowledge": [], "knowledge_bases": []}, str(project))
+    assert not copy.exists()
+
+
+def test_knowledge_base_needs_a_full_path(project):
+    with pytest.raises(ValueError):
+        extras.prompt_text({"skills": [], "knowledge": [], "knowledge_bases": ["docs/api.md"]}, str(project))

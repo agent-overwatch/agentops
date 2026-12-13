@@ -17,7 +17,7 @@ def _models(where, value):
 
 
 def _extras(role, value):
-    lists = {key: value.get(key) or [] for key in ("skills", "knowledge")}
+    lists = {key: value.get(key) or [] for key in ("skills", "knowledge", "knowledge_bases")}
     for key, items in lists.items():
         if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
             raise ValueError(f"{PATH}: roles.{role}.{key} must be a list of names")

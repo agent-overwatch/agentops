@@ -17,6 +17,7 @@ roles:
     # Any role can list what it gets. Coder, reviewer and final each have their own lists.
     # skills: [house-style, security-checklist]        # a skill's name, or the full path to its folder
     # knowledge: [AGENTS.md, docs/api.md]              # files in the project, or full paths
+    # knowledge_bases: [C:/docs/payments/index.md]     # an index file; the documents beside it are readable
     # tools:                                           # MCP servers, as in OpenCode's settings (not for final)
     #   docs: {type: local, command: [npx, -y, some-docs-server]}
 

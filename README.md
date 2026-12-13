@@ -110,6 +110,9 @@ In `~/.agentops/config.yaml`, under `roles.coder`, `roles.reviewer` or `roles.fi
 - `skills`: names (looked up in your `.claude/skills` and OpenCode skills folders, then the project's) or folder paths.
   Their text is added to that role's prompt, and a worker with a list cannot load other skills.
 - `knowledge`: files to add to the prompt, relative to the project or full paths. Up to 40,000 characters each.
+- `knowledge_bases`: full paths to index files. The role's prompt gets the index, and the documents in that folder are
+  copied into the worktree (hidden from git) to open as needed. Up to 20 MB each. Everything a role reads goes to its
+  model provider, so check that your documents may be sent there.
 - `tools`: MCP servers in OpenCode's format, for the coder and reviewer. Servers in your own OpenCode settings stay
   available too. A tool that reaches the network gets around the workers' no-network rule.
 
