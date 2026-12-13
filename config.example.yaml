@@ -1,5 +1,6 @@
 # AgentOps settings. Copy to ~/.agentops/config.yaml. Anything left out keeps the built-in value (models.json).
-# Model names are the ones `opencode models` lists. Keys and sign-ins stay in each tool; never put them here.
+# Model names are the ones `opencode models` lists. Model keys and sign-ins stay in each tool. The only secret that may go here
+# is the Azure DevOps token, in your own copy: never commit or share a file that holds it.
 
 roles:
   coder:
@@ -21,6 +22,9 @@ roles:
     # models: [github-copilot/gpt-6.2-sol]
 
 pull_requests: ask              # "auto": push and open one when checks, gate and final review have all passed
+
+# azure_devops:
+#   token: ""                    # personal access token, scope Code: read and write. Leave out to use `az login`.
 
 limits:
   openrouter_daily_usd: 2.50                  # a warning, not a stop

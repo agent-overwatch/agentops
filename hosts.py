@@ -14,6 +14,8 @@ import urllib.parse
 import urllib.request
 from collections import namedtuple
 
+import config
+
 # web: the repository's page. org: the Azure organisation's address ("" on GitHub)
 Repo = namedtuple("Repo", "host name web org project repo")
 AZURE_REMOTES = (
@@ -74,7 +76,7 @@ def az(*args, cwd=None):
     the characters it would act on are removed, because titles and descriptions come from files and models."""
     exe = shutil.which("az")
     if not exe:
-        raise RuntimeError("set AZURE_DEVOPS_EXT_PAT to a personal access token, or install the Azure CLI and run `az login`")
+        raise RuntimeError("put a personal access token in ~/.agentops/config.yaml (azure_devops.token), or install the Azure CLI and run `az login`")
     clean = [re.sub(r'[&|<>^%!"\r\n]+', " ", str(a)) for a in args]
     r = subprocess.run([exe, *clean, "--output", "json"], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
                        text=True, encoding="utf-8", errors="replace", timeout=120, creationflags=NO_WINDOW)
@@ -103,7 +105,8 @@ def pr_links(command, output, cwd):
 
 
 def pat():
-    return os.environ.get("AZURE_DEVOPS_EXT_PAT", "")
+    """The Azure DevOps token: the environment variable wins over the settings file."""
+    return os.environ.get("AZURE_DEVOPS_EXT_PAT") or config.load()["azure_token"]
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -127,7 +130,7 @@ def rest(org, path, body=None, version="7.1", **query):
         detail = exc.read().decode("utf-8", "replace")[:500]
         raise RuntimeError(f"Azure DevOps refused the request ({exc.code}): {detail}") from None
     except ValueError:         # a sign-in page instead of data
-        raise RuntimeError("Azure DevOps did not accept the token: check AZURE_DEVOPS_EXT_PAT") from None
+        raise RuntimeError("Azure DevOps did not accept the token: check azure_devops.token in ~/.agentops/config.yaml") from None
 
 
 def _project(repo):

@@ -185,3 +185,12 @@ def test_token_reads_state_and_goes_nowhere_else(monkeypatch):
 def test_addresses_printed_by_the_loop_reach_the_board():
     out = f"ready: abc; pull request: {WEB}/pullrequest/3\nreport: x"
     assert hosts.pr_links("python loop.py --repo r --task t", out, "x") == {WEB + "/pullrequest/3": "api!3"}
+
+
+def test_token_can_come_from_the_settings_file(tmp_path, monkeypatch):
+    path = tmp_path / "config.yaml"
+    path.write_text("azure_devops:\n  token: from-file\n", encoding="utf-8")
+    monkeypatch.setattr(config, "PATH", str(path))
+    assert hosts.pat() == "from-file"
+    monkeypatch.setenv("AZURE_DEVOPS_EXT_PAT", "from-env")
+    assert hosts.pat() == "from-env"

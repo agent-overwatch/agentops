@@ -108,10 +108,11 @@ With `roles.final.harness: opencode`, the whole loop runs without Claude.
 The host is read from each repository's `origin` address. AgentOps stores no token.
 
 - GitHub: sign in with `gh auth login`.
-- Azure DevOps, without any extra tool: put a personal access token (scope Code: read and write) in the
-  `AZURE_DEVOPS_EXT_PAT` environment variable. It is sent only to `https://dev.azure.com`, and workers and task checks
-  never see it. Restart the dashboard after setting it.
-- Azure DevOps with the CLI instead: leave the variable unset, `az extension add --name azure-devops`, `az login`.
+- Azure DevOps, without any extra tool: put a personal access token (scope Code: read and write) under
+  `azure_devops: {token: ...}` in `~/.agentops/config.yaml`, or in the `AZURE_DEVOPS_EXT_PAT` environment variable,
+  which wins. It is sent only to `https://dev.azure.com`. The file is plain text, and a worker's shell runs as you,
+  so the rule that stops workers reading it is a guard, not a wall: give the token a short expiry.
+- Azure DevOps with the CLI instead: set no token, `az extension add --name azure-devops`, `az login`.
 
 - `pull_requests: ask` (default): a ready task prints the command, `python open_pr.py --worktree PATH`.
 - `pull_requests: auto`: the branch is pushed and the pull request opened as soon as the task is ready.

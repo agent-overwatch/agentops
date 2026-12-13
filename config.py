@@ -1,5 +1,5 @@
 """Settings: models.json, with ~/.agentops/config.yaml (config.example.yaml) laid over it. The file is read only from
-the user's home folder, never from a repository, and holds no keys."""
+the user's home folder, never from a repository. The one secret it may hold is the Azure DevOps token."""
 import json
 import os
 import re
@@ -19,7 +19,7 @@ def _models(where, value):
 def load():
     with open(os.path.join(HERE, "models.json"), encoding="utf-8") as f:
         cfg = json.load(f)
-    cfg.update(final={"harness": "claude-code", "model": "opus"}, budget=2.50, pull_requests="ask")
+    cfg.update(final={"harness": "claude-code", "model": "opus"}, budget=2.50, pull_requests="ask", azure_token="")
     if not os.path.isfile(PATH):
         return cfg
     import yaml                          # only needed once there is a settings file
@@ -47,5 +47,6 @@ def load():
     cfg["pull_requests"] = user.get("pull_requests", "ask")
     if cfg["pull_requests"] not in ("ask", "auto"):
         raise ValueError(f"{PATH}: pull_requests must be ask or auto")
+    cfg["azure_token"] = str((user.get("azure_devops") or {}).get("token") or "").strip()
     cfg["budget"] = float((user.get("limits") or {}).get("openrouter_daily_usd", cfg["budget"]))
     return cfg
