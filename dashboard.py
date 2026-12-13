@@ -24,7 +24,7 @@ PORT = 8777
 BUDGET = float(os.environ.get("AGENTOPS_DAILY_BUDGET") or config.load()["budget"])   # OpenRouter dollars per day
 CACHE = {}   # log path -> ((mtime, size), run)
 TOKEN = secrets.token_urlsafe(24)   # only the page this server sends out can stop or start workers
-LIVE_STAGES = ("coding", "reviewing", "checks", "handing over")
+LIVE_STAGES = ("coding", "answering", "reviewing", "checks", "handing over")
 LOCK = threading.Lock()   # the page and the notifier both read, and tail() keeps a position per file
 # title and text arrive as environment variables, so nothing from a transcript is ever part of the script
 TOAST = """Add-Type -AssemblyName System.Windows.Forms,System.Drawing
@@ -59,7 +59,7 @@ def parse(path, keep=8):
             run["start"] = run["start"] or dt.datetime.fromisoformat(e["at"]).timestamp()
             run["models"].append({"name": e["model"].split("/")[-1], "status": "running", "cost": 0.0})
             run.update({k: e[k] for k in ("title", "worktree", "revision", "session", "skills", "pid", "task", "tier", "notes",
-                                             "ponytail", "given") if k in e})
+                                             "ponytail", "given", "answer") if k in e})
             run["status"] = run["seconds"] = None
         elif kind == "agentops_end" and run["models"]:
             run["models"][-1]["status"] = run["status"] = e["status"]
@@ -89,13 +89,13 @@ def parse(path, keep=8):
 def stage(run, idle):
     review = "review" in run["title"].lower()
     if run["status"] is None:
-        return "stopped" if idle > 900 else ("reviewing" if review else "coding")
+        return "stopped" if idle > 900 else ("reviewing" if review else "answering" if run.get("answer") else "coding")
     if run["status"] == "stopped":
         return "stopped"
     if run["status"] != "done":
         return "failed" if idle > 20 else "handing over"     # the next model in the tier starts right after
-    if review or run["gate"] is None:
-        return "checks" if not review and idle < 20 else "done"
+    if review or run.get("answer") or run["gate"] is None:
+        return "checks" if not (review or run.get("answer")) and idle < 20 else "done"
     return "passed" if run["gate"] else "checks failed"
 
 
@@ -236,7 +236,7 @@ def read_state(hours):
         if run["start"] is None:
             continue
         what = stage(run, now - st.st_mtime)
-        live = what in ("coding", "reviewing", "checks", "handing over")
+        live = what in LIVE_STAGES
         if dt.date.fromtimestamp(run["start"]) == dt.date.today():
             spent += run["cost"]
             for m in run["models"]:
@@ -251,7 +251,7 @@ def read_state(hours):
         task["last"] = max(task["last"], st.st_mtime)
         seconds = run["seconds"] if run["seconds"] is not None else round((now if live else st.st_mtime) - run["start"])
         task["agents"].append({
-            "role": "Reviews" if "review" in run["title"].lower() else "Coding", "title": run["title"],
+            "role": "Reviews" if "review" in run["title"].lower() else "Helpers" if run.get("answer") else "Coding", "title": run["title"],
             "model": " \u2192 ".join(m["name"] for m in run["models"]), "state": what, "start": run["start"],
             "seconds": seconds, "tools": run["tools"], "usage": f"${run['cost']:.4f}",
             "handed": "folder " + re.split(r"[\\/]", run["worktree"])[-1], "returned": run["said"] if not live else "",
@@ -259,7 +259,7 @@ def read_state(hours):
             "can_stop": live and bool(run.get("pid")), "can_rerun": can_rerun(run, what)})
     for task in tasks.values():
         task["agents"].sort(key=lambda a: a["start"])
-        busy = sum(a["state"] in ("working", "coding", "reviewing", "checks", "handing over") for a in task["agents"])
+        busy = sum(a["state"] in ("working", *LIVE_STAGES) for a in task["agents"])
         t = task.pop("transcript")
         task["busy"] = busy
         task["handovers"] = handovers(task.pop("runs"), task.pop("edits"))
@@ -286,7 +286,7 @@ summary{cursor:pointer;padding:12px 16px;font-weight:600}
 .names{display:flex;justify-content:space-between;font-size:12px;color:#8b949e}
 .track{display:flex;align-items:center}.dot{flex:none;width:12px;height:12px;border-radius:50%;border:2px solid #4a5560}
 .rail{flex:1;height:2px;background:#333c46}.done{background:#8b949e;border-color:#8b949e}
-.dot.now{width:20px;height:20px;border:0}.coding,.planning{background:#4c8dff}.reviewing{background:#a78bfa}
+.dot.now{width:20px;height:20px;border:0}.coding,.answering,.planning{background:#4c8dff}.reviewing{background:#a78bfa}
 .checks{background:#2fbf9b}.failed{background:#e05d5d}.pr{background:#3fa55f}.idle{background:#8b949e}
 .waiting{background:#f2a623}.dot.now.coding,.dot.now.reviewing,.dot.now.checks{animation:pulse 1.4s ease-in-out infinite}
 @keyframes pulse{50%{opacity:.45}}
@@ -312,7 +312,7 @@ table{border-collapse:collapse;margin:0 16px 12px;font-size:13px}td,th{padding:3
 </style><h1>agentops <span id="sum" class="dim"></span></h1><div id="costs"></div><div id="board"></div><div id="tip" hidden></div>
 <script>
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const LIVE = ['working','coding','reviewing','checks','handing over'];
+const LIVE = ['working','coding','answering','reviewing','checks','handing over'];
 const STAGES = ['Plan', 'Code', 'Review', 'Checks', 'PR'];
 const dur = s => s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm ' + s % 60 + 's' : Math.floor(s / 3600) + 'h';
 const open = new Map(), shown = new Map(), logs = {};   // shown: card key -> agent id
@@ -512,7 +512,7 @@ def act(action, run_id):
     if action == "stop":
         if what not in LIVE_STAGES or not run.get("pid"):
             return False, "that run is not running"
-        if "run_worker.py" not in command_line(run["pid"]):      # the number may belong to another program by now
+        if not re.search(r"run_worker\.py|ask\.py", command_line(run["pid"])):      # the number may belong to another program by now
             return False, "its process is already gone"
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(run["pid"]))], capture_output=True, check=False,

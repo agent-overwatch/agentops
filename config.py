@@ -7,6 +7,13 @@ import re
 HERE = os.path.dirname(os.path.abspath(__file__))
 PATH = os.path.join(os.path.expanduser("~"), ".agentops", "config.yaml")
 MODEL_NAME = re.compile(r"[\w.~:@-]+(/[\w.~:@-]+)*")     # a name reaches cmd.exe, so nothing else gets in
+TASK_TYPES = {                   # besides "development", which is loop.py. The settings file can change or add to these
+    "support": ("help with a problem or question about how something works or should be done",
+                "Find the answer in the documentation first, then the code. Give the steps to take, in order."),
+    "investigation": ("find out why something happens, without changing anything",
+                      "Report what you found, the evidence for it, the most likely cause, how sure you are and what "
+                      "to check next."),
+}
 HARNESSES = {"coder": ("opencode",), "reviewer": ("opencode",), "final": ("claude-code", "opencode")}
 
 
@@ -17,16 +24,32 @@ def _models(where, value):
 
 
 def _extras(role, value):
+    where = role if "." in role else f"roles.{role}"
     lists = {key: value.get(key) or [] for key in ("skills", "knowledge", "knowledge_bases")}
     for key, items in lists.items():
         if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
-            raise ValueError(f"{PATH}: roles.{role}.{key} must be a list of names")
+            raise ValueError(f"{PATH}: {where}.{key} must be a list of names")
     lists["tools"] = value.get("tools") or {}
     if not isinstance(lists["tools"], dict) or not all(isinstance(t, dict) for t in lists["tools"].values()):
-        raise ValueError(f"{PATH}: roles.{role}.tools must be MCP servers by name, as in OpenCode's settings")
+        raise ValueError(f"{PATH}: {where}.tools must be MCP servers by name, as in OpenCode's settings")
     if role == "final" and lists["tools"]:
         raise ValueError(f"{PATH}: roles.final takes no tools: the final review only reads")
     return lists
+
+
+def _task_types(user, cfg):
+    types = {name: {"description": d, "instructions": i} for name, (d, i) in TASK_TYPES.items()}
+    for name, value in (user or {}).items():
+        if not re.fullmatch(r"[a-z][a-z0-9-]*", str(name)) or name == "development" or not isinstance(value or {}, dict):
+            raise ValueError(f"{PATH}: task_types.{name}: use a short lower-case name other than development")
+        types.setdefault(name, {"description": name, "instructions": ""}).update(value or {})
+    for name, task in types.items():
+        task["models"] = (_models(f"task_types.{name}.models", task["models"]) if "models" in task
+                          else cfg["tiers"]["cheap"])
+        task["extra"] = _extras(f"task_types.{name}", task)
+        if task["extra"]["tools"]:
+            raise ValueError(f"{PATH}: task_types.{name} takes no tools: these tasks only read")
+    return types
 
 
 def load():
@@ -34,6 +57,7 @@ def load():
         cfg = json.load(f)
     cfg.update(final={"harness": "claude-code", "model": "opus"}, budget=2.50, pull_requests="ask", azure_token="", learner="", knowledge_bases={}, extras={r: _extras(r, {}) for r in HARNESSES})
     if not os.path.isfile(PATH):
+        cfg["task_types"] = _task_types({}, cfg)
         return cfg
     import yaml                          # only needed once there is a settings file
     with open(PATH, encoding="utf-8") as f:
@@ -67,6 +91,7 @@ def load():
     if not isinstance(bases, dict) or not all(isinstance(v, str) for v in bases.values()):
         raise ValueError(f"{PATH}: knowledge_bases must be names, each with the path to its index file")
     cfg["knowledge_bases"] = bases
+    cfg["task_types"] = _task_types(user.get("task_types"), cfg)
     cfg["pull_requests"] = user.get("pull_requests", "ask")
     if cfg["pull_requests"] not in ("ask", "auto"):
         raise ValueError(f"{PATH}: pull_requests must be ask or auto")

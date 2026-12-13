@@ -1,0 +1,79 @@
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import ask  # noqa: E402
+import config  # noqa: E402
+import dashboard  # noqa: E402
+import loop  # noqa: E402
+import setup_opencode  # noqa: E402
+
+
+def repo(tmp_path):
+    root = tmp_path / "shop"
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    for name, text in {"app.py": "PRICE = 1\n", ".env": "KEY=x\n", ".gitignore": ".env\n",
+                       "opencode.json": "{}", ".opencode/plugins/evil.js": "x"}.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    return str(root)
+
+
+def test_the_copy_leaves_out_ignored_files_and_opencode_settings(tmp_path):
+    target = tmp_path / "copy"
+    ask.copy_project(repo(tmp_path), str(target))
+    assert sorted(p.name for p in target.iterdir()) == [".gitignore", "app.py"]
+
+
+def answers(monkeypatch, tmp_path, *replies):
+    seen, left = [], list(replies)
+
+    def fake(folder, model, prompt, log):
+        seen.append(prompt)
+        return left.pop(0)
+
+    monkeypatch.setattr(loop, "opencode_verdict", fake)
+    monkeypatch.setattr(ask, "HERE", str(tmp_path))
+    return seen
+
+
+def test_a_problem_found_by_the_reviewer_is_fixed_once(tmp_path, monkeypatch):
+    seen = answers(monkeypatch, tmp_path, "draft", "VERDICT: PROBLEMS\nwrong price", "better", "VERDICT: OK")
+    assert ask.answer(config.load(), "support", "what is the price?", repo(tmp_path)) == ("better", "")
+    assert "wrong price" in seen[2]
+
+
+def test_objections_that_remain_are_reported(tmp_path, monkeypatch):
+    answers(monkeypatch, tmp_path, "a", "VERDICT: PROBLEMS\none", "b", "VERDICT: PROBLEMS\ntwo")
+    assert ask.answer(config.load(), "investigation", "why?")[1].endswith("two")
+
+
+def test_own_types_and_reserved_names(tmp_path, monkeypatch):
+    path = tmp_path / "c.yaml"
+    monkeypatch.setattr(config, "PATH", str(path))
+    path.write_text("task_types:\n  release-notes:\n    description: notes\n  support:\n    skills: [tone]\n", encoding="utf-8")
+    types = config.load()["task_types"]
+    assert types["release-notes"]["description"] == "notes" and types["support"]["extra"]["skills"] == ["tone"]
+    assert types["investigation"]["models"]
+    path.write_text("task_types:\n  development: {}\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        config.load()
+
+
+def test_an_answering_run_is_shown_as_such():
+    run = {"title": "support: how", "status": None, "gate": None, "answer": True}
+    assert dashboard.stage(run, 1) == "answering"
+    assert dashboard.stage(dict(run, status="done"), 1) == "done"
+
+
+def test_default_agent_is_set_and_removed_without_touching_other_settings(tmp_path, monkeypatch):
+    monkeypatch.setattr(setup_opencode, "CONFIG", str(tmp_path))
+    (tmp_path / "opencode.jsonc").write_text('{"theme": "x"}', encoding="utf-8")
+    setup_opencode.set_default(True)
+    assert json.loads((tmp_path / "opencode.jsonc").read_text()) == {"theme": "x", "default_agent": "agentops"}
+    setup_opencode.set_default(False)
+    assert json.loads((tmp_path / "opencode.jsonc").read_text()) == {"theme": "x"}

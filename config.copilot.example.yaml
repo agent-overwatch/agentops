@@ -15,6 +15,10 @@ roles:
   learner:                                   # python learn.py: suggestions from your sessions, run when you ask
     models: [github-copilot/claude-haiku-5.5]
 
+# task_types:                  # support and investigation are built in; give them your documents here
+#   support:
+#     knowledge_bases: [billing]
+
 pull_requests: ask              # "auto": push and open one when checks, gate and final review have all passed
 
 # azure_devops:

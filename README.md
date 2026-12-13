@@ -134,6 +134,18 @@ already have. A task can only name skills, files inside the project, and bases l
 **What was used.** Each worker card on the dashboard shows what it was given and which knowledge base documents it
 opened. A document that was listed by another command than `read` or a shell command is not counted.
 
+## Support, investigation and other tasks
+
+```
+python ask.py --list
+python ask.py --type investigation --question-file q.md --project C:/path/to/repo
+```
+A worker answers from a throwaway, read-only copy of the project (ignored files such as `.env` are left out) plus the
+type's skills and knowledge; the reviewer checks the answer and it is revised once if needed. In OpenCode the
+`agentops` agent picks development, support or investigation for you; `python setup_opencode.py --default` makes
+OpenCode start with it. Add your own types under `task_types` in the settings file. These tasks cannot run commands,
+browse or use MCP tools.
+
 ## Learning from sessions
 
 ```

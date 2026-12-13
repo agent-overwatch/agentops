@@ -37,5 +37,13 @@ pull_requests: ask              # "auto": push and open one when checks, gate an
 
 # roles.learner (under roles above): models: [...]   # for python learn.py. It is sent what your sessions said.
 
+# task_types:                    # support and investigation are built in; change them or add your own (python ask.py --list)
+#   support:
+#     knowledge_bases: [billing]
+#   release-notes:
+#     description: write release notes from the history
+#     instructions: Group changes by what a user notices.
+#     models: [openrouter/deepseek/deepseek-v4.1-flash-1017]
+
 limits:
   openrouter_daily_usd: 2.50                  # a warning, not a stop

@@ -216,7 +216,7 @@ def real_verdict(worktree, task, model):
     return r.stdout
 
 
-def opencode_verdict(worktree, model, text=VERDICT_PROMPT):
+def opencode_verdict(worktree, model, text=VERDICT_PROMPT, log=None):
     """The same final review through OpenCode, allowed to read the worktree and nothing else."""
     with open(os.path.join(worktree, "opencode.json"), "w", encoding="utf-8") as f:
         json.dump({"share": "disabled", "autoupdate": False, "small_model": model,
@@ -232,6 +232,9 @@ def opencode_verdict(worktree, model, text=VERDICT_PROMPT):
                         "--file", prompt, "--", "Follow the instructions in the attached file."],
                        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
                        env=env, timeout=1800)
+    if log:                              # the dashboard reads OpenCode's events from here
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(r.stdout)
     said = error = ""
     for line in r.stdout.splitlines():
         try:

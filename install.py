@@ -85,11 +85,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--copilot", action="store_true")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--default-agent", action="store_true", help="OpenCode starts with the agentops agent")
     a = ap.parse_args()
     if not a.check:
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", os.path.join(HERE, "requirements.txt")],
                        check=True)
-        setup_opencode.main()
+        setup_opencode.main(default=a.default_agent)
         print(f"{'wrote' if write_settings(a.copilot) else 'kept your'} settings: {config.PATH}")
     found = problems(a.copilot)
     for line in found:
