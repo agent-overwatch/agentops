@@ -35,5 +35,7 @@ pull_requests: ask              # "auto": push and open one when checks, gate an
 # knowledge_bases:               # names that roles and tasks can use
 #   billing: C:/docs/billing/index.md
 
+# roles.learner (under roles above): models: [...]   # for python learn.py. It is sent what your sessions said.
+
 limits:
   openrouter_daily_usd: 2.50                  # a warning, not a stop

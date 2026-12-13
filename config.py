@@ -32,7 +32,7 @@ def _extras(role, value):
 def load():
     with open(os.path.join(HERE, "models.json"), encoding="utf-8") as f:
         cfg = json.load(f)
-    cfg.update(final={"harness": "claude-code", "model": "opus"}, budget=2.50, pull_requests="ask", azure_token="", knowledge_bases={}, extras={r: _extras(r, {}) for r in HARNESSES})
+    cfg.update(final={"harness": "claude-code", "model": "opus"}, budget=2.50, pull_requests="ask", azure_token="", learner="", knowledge_bases={}, extras={r: _extras(r, {}) for r in HARNESSES})
     if not os.path.isfile(PATH):
         return cfg
     import yaml                          # only needed once there is a settings file
@@ -57,6 +57,11 @@ def load():
         if harness == "opencode" and "models" not in final:
             raise ValueError(f"{PATH}: roles.final needs models when its harness is opencode")
         cfg["final"] = {"harness": harness, "model": _models("roles.final.models", final.get("models", ["opus"]))[0]}
+    learner = roles.get("learner") or {}
+    if learner:
+        if learner.get("harness", "opencode") != "opencode":
+            raise ValueError(f"{PATH}: roles.learner.harness must be opencode")
+        cfg["learner"] = _models("roles.learner.models", learner.get("models"))[0]
     cfg["extras"] = {r: _extras(r, roles.get(r) or {}) for r in HARNESSES}
     bases = user.get("knowledge_bases") or {}
     if not isinstance(bases, dict) or not all(isinstance(v, str) for v in bases.values()):

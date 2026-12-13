@@ -134,6 +134,18 @@ already have. A task can only name skills, files inside the project, and bases l
 **What was used.** Each worker card on the dashboard shows what it was given and which knowledge base documents it
 opened. A document that was listed by another command than `read` or a shell command is not counted.
 
+## Learning from sessions
+
+```
+python learn.py --project C:/path/to/repo          # draft suggestions from the last week's sessions
+python learn.py --project C:/path/to/repo --accept 1
+```
+The learning agent reads, for one project, what you said in its sessions, what reviews found and what failed, and
+suggests rules, skills, documentation and task-writing changes. A suggestion needs to show up in two sessions. Nothing
+is used until you accept it, and accepted rules (at most 20) go into `~/.agentops/learning/<project>/lessons.md`, which
+workers read. It runs only when you ask, on the model in `roles.learner`; `--show` prints what would be sent. Lines that
+look like keys are removed, but the rest is your own words, so pick a provider you allow for them.
+
 ## Pull requests: GitHub and Azure DevOps
 
 The host is read from each repository's `origin` address. AgentOps stores no token.

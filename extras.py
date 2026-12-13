@@ -1,10 +1,13 @@
 """What a role gets besides its task: the skills and knowledge files listed for it in the settings file."""
 import glob
+import hashlib
 import os
 import re
 import shutil
+import subprocess
 
 HOME = os.path.expanduser("~")
+LEARNING = os.path.join(HOME, ".agentops", "learning")    # outside every project, so a worker's edits cannot reach it
 LIMIT = 40_000   # characters per file: more than this crowds the task out of a cheap model's context
 DOCS = (".md", ".mdx", ".txt", ".rst", ".adoc", ".csv", ".json", ".yaml", ".yml")   # what gets copied
 COPY_LIMIT = 20_000_000   # bytes per knowledge base
@@ -84,6 +87,23 @@ def knowledge_bases(indexes, worktree):
     return parts
 
 
+def project_key(path):
+    """The same for a repository and all its worktrees; a folder outside git is its own project."""
+    try:
+        common = subprocess.run(["git", "-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                capture_output=True, text=True, check=False, timeout=10,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        common = ""
+    root = os.path.dirname(common) if common else path
+    root = os.path.normcase(os.path.realpath(root))
+    return f"{os.path.basename(root) or 'root'}-{hashlib.sha256(root.encode()).hexdigest()[:8]}"
+
+
+def lessons_path(project):
+    return os.path.join(LEARNING, project_key(project), "lessons.md")
+
+
 def combine(role_extra, chosen, named):
     """A role's lists plus what the task asks for. `named` is the settings file's knowledge bases. A task file may be
     written by a model, so it can only name skills, files inside the project and bases listed in the settings."""
@@ -117,4 +137,7 @@ def prompt_text(extra, worktree):
     parts = [f"# Skill: {name}\n\n{_read(find_skill(name, worktree))}" for name in extra["skills"]]
     parts += [f"# Reference: {name}\n\n{_read(find_file(name, worktree))}" for name in extra["knowledge"]]
     parts += knowledge_bases(extra.get("knowledge_bases", []), worktree)
+    lessons = lessons_path(worktree)
+    if os.path.isfile(lessons):
+        parts.append(f"# Lessons from earlier sessions on this project\n\n{_read(lessons)}")
     return "".join("\n\n" + part for part in parts)

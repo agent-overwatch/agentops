@@ -21,7 +21,7 @@ def add_skills(t, names):
 def tail(path):
     """Feeds the new complete lines of a Claude Code transcript into its running summary."""
     t = TAILS.setdefault(path, {"offset": 0, "start": None, "model": None, "title": None, "events": [], "tools": 0,
-                                "out": {}, "in": {}, "stop": None, "say": "", "asked": "", "tool": "", "skills": [], "edits": [], "prs": {}, "pending": {},
+                                "out": {}, "in": {}, "stop": None, "say": "", "asked": "", "prompts": [], "tool": "", "skills": [], "edits": [], "prs": {}, "pending": {},
                                 "issue": None, "cwd": None, "reviewing": False, "coded": False})
     with open(path, "rb") as f:
         f.seek(t["offset"])
@@ -55,6 +55,8 @@ def tail(path):
             add_skills(t, re.findall(r"<command-name>/?([\w:-]+)</command-name>", msg.get("content"))
                        if isinstance(msg.get("content"), str) and "<command-message>" in msg["content"] else [])
             t["stop"] = None
+            if isinstance(msg.get("content"), str) and not msg["content"].lstrip().startswith("<") and not e.get("isMeta"):
+                t["prompts"] = [*t["prompts"][-49:], msg["content"][:600]]
             if not t["asked"] and isinstance(msg.get("content"), str):
                 t["asked"] = " ".join(msg["content"].split())[:300]
         if e.get("type") != "assistant" or msg.get("model") == "<synthetic>":

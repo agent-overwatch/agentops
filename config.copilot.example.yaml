@@ -12,6 +12,8 @@ roles:
   final:
     harness: opencode
     models: [github-copilot/gpt-6.2-sol]
+  learner:                                   # python learn.py: suggestions from your sessions, run when you ask
+    models: [github-copilot/claude-haiku-5.5]
 
 pull_requests: ask              # "auto": push and open one when checks, gate and final review have all passed
 

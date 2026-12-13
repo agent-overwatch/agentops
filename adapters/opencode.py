@@ -35,7 +35,7 @@ def waiting():
 def summarize(db, row):
     """One session row plus its messages and parts, as the same summary the Claude Code adapter builds."""
     t = {"start": row["time_created"] / 1000, "model": None, "title": row["title"], "events": [], "tools": 0,
-         "out": {}, "in": {}, "stop": None, "say": "", "asked": "", "tool": "", "skills": [], "edits": [], "prs": {},
+         "out": {}, "in": {}, "stop": None, "say": "", "asked": "", "prompts": [], "tool": "", "skills": [], "edits": [], "prs": {},
          "issue": None, "cwd": row["directory"], "reviewing": False, "coded": False, "cost": 0.0}
     roles = {}
     for message in db.execute("select id, data from message where session_id = ? order by time_created", (row["id"],)):
@@ -61,6 +61,7 @@ def summarize(db, row):
             text = data["text"].strip()
             if user:
                 t["asked"] = t["asked"] or " ".join(text.split())[:300]
+                t["prompts"] = [*t["prompts"][-49:], text[:600]]
                 t["issue"] = find_issue(text) or t["issue"]
             else:
                 t["say"] = text

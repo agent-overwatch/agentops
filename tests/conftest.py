@@ -5,6 +5,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config  # noqa: E402
+import extras  # noqa: E402
 import open_pr  # noqa: E402
 from adapters import opencode  # noqa: E402
 
@@ -22,4 +23,5 @@ def no_real_settings(tmp_path, monkeypatch):
     """Tests never read this machine's settings (which may open pull requests) or write its ready markers."""
     monkeypatch.setattr(config, "PATH", str(tmp_path / "no-config.yaml"))
     monkeypatch.setattr(open_pr, "READY", str(tmp_path / "ready"))
+    monkeypatch.setattr(extras, "LEARNING", str(tmp_path / "learning"))
     monkeypatch.delenv("AZURE_DEVOPS_EXT_PAT", raising=False)

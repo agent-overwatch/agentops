@@ -209,7 +209,7 @@ def main():
                                 "pid": os.getpid(), "task": os.path.abspath(a.task), "tier": tier,
                                 "notes": a.notes and os.path.abspath(a.notes), "ponytail": not a.no_ponytail,
                                 "session": os.environ.get("AGENTOPS_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID"),
-                                "given": extras.given(extra),
+                                "given": extras.given(extra) + ["lessons"] * os.path.isfile(extras.lessons_path(worktree)),
                                 "skills": extra["skills"] + ([] if a.no_ponytail else ["ponytail"])})
         total += st["cost"]
         print(f"worker: {model} -> {status} in {st['seconds']}s, {st['steps']} steps, {st['tools']} tool calls, "

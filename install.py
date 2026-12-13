@@ -35,6 +35,7 @@ def used_models(cfg):
     models = [m for tier in ("free", "cheap", "strong", "review") for m in cfg["tiers"][tier]] + [cfg["helper_model"]]
     if cfg["final"]["harness"] == "opencode":
         models.append(cfg["final"]["model"])
+    models += [cfg["learner"]] if cfg["learner"] else []
     return list(dict.fromkeys(models))
 
 
