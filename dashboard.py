@@ -86,10 +86,17 @@ def parse(path, keep=8):
     return run
 
 
+def is_review(run):
+    """An answering run's title holds the user's own words, so only the reviewer's fixed prefix counts there."""
+    title = run["title"].lower()
+    return title.startswith("review of ") if run.get("answer") else "review" in title
+
+
 def stage(run, idle):
-    review = "review" in run["title"].lower()
+    review = is_review(run)
+    quiet = 1900 if run.get("answer") else 900      # an answering run writes its log only when the model is done
     if run["status"] is None:
-        return "stopped" if idle > 900 else ("reviewing" if review else "answering" if run.get("answer") else "coding")
+        return "stopped" if idle > quiet else ("reviewing" if review else "answering" if run.get("answer") else "coding")
     if run["status"] == "stopped":
         return "stopped"
     if run["status"] != "done":
@@ -151,7 +158,7 @@ def handovers(runs, edits, limit=40):
             out.append({"when": when, "task": folder(tree), "what": what, "why": why, "notes": notes})
         rounds = 0
         for run in group:
-            review = "review" in run["title"].lower()
+            review = is_review(run)
             models = run["models"]
             for old, new in zip(models, models[1:]):
                 note(run["start"], f"{old['name']} \u2192 {new['name']}", f"first model {old['status']}")
@@ -165,7 +172,7 @@ def handovers(runs, edits, limit=40):
                 over = rounds >= 2
                 note(run["start"] + (run["seconds"] or 0), "should go to Claude" if over else "checks failed",
                      f"still failing after {rounds} rounds" if over else "the task's checks did not pass")
-        coded = [r for r in group if "review" not in r["title"].lower()]
+        coded = [r for r in group if not is_review(r)]
         if not coded:
             continue
         inside = os.path.normcase(os.path.abspath(tree)) + os.sep
@@ -175,7 +182,7 @@ def handovers(runs, edits, limit=40):
         if taken:
             before = [r for r in group if r["start"] < taken[0]][-1]
             why = ("after failed checks" if before["gate"] is False else
-                   "after a review" if "review" in before["title"].lower() else "after the coder finished")
+                   "after a review" if is_review(before) else "after the coder finished")
             note(taken[0], "Claude took over", why, readable(before.get("report", "")) if why == "after a review" else "")
     return sorted(out, key=lambda h: h["when"], reverse=True)[:limit]
 
@@ -251,7 +258,7 @@ def read_state(hours):
         task["last"] = max(task["last"], st.st_mtime)
         seconds = run["seconds"] if run["seconds"] is not None else round((now if live else st.st_mtime) - run["start"])
         task["agents"].append({
-            "role": "Reviews" if "review" in run["title"].lower() else "Helpers" if run.get("answer") else "Coding", "title": run["title"],
+            "role": "Reviews" if is_review(run) else "Helpers" if run.get("answer") else "Coding", "title": run["title"],
             "model": " \u2192 ".join(m["name"] for m in run["models"]), "state": what, "start": run["start"],
             "seconds": seconds, "tools": run["tools"], "usage": f"${run['cost']:.4f}",
             "handed": "folder " + re.split(r"[\\/]", run["worktree"])[-1], "returned": run["said"] if not live else "",
@@ -487,7 +494,7 @@ tick();
 
 def can_rerun(run, what):
     """Coding runs that ended badly, recorded with their task file. Reviews go through review.py instead."""
-    return (what in ("failed", "stopped", "checks failed") and "review" not in run["title"].lower()
+    return (what in ("failed", "stopped", "checks failed") and not is_review(run)
             and os.path.isfile(run.get("task") or "") and os.path.isdir(run["worktree"]))
 
 
@@ -512,7 +519,7 @@ def act(action, run_id):
     if action == "stop":
         if what not in LIVE_STAGES or not run.get("pid"):
             return False, "that run is not running"
-        if not re.search(r"run_worker\.py|ask\.py", command_line(run["pid"])):      # the number may belong to another program by now
+        if not re.search(r"(?:^|[\s\\/\"])(?:run_worker|ask)\.py(?:[\s\"]|$)", command_line(run["pid"])):      # the number may belong to another program by now
             return False, "its process is already gone"
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(run["pid"]))], capture_output=True, check=False,

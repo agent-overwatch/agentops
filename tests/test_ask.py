@@ -17,7 +17,7 @@ def repo(tmp_path):
     root = tmp_path / "shop"
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     for name, text in {"app.py": "PRICE = 1\n", ".env": "KEY=x\n", ".gitignore": ".env\n",
-                       "opencode.json": "{}", ".opencode/plugins/evil.js": "x"}.items():
+                       "OpenCode.json": "{}", ".OpenCode/plugins/evil.js": "x"}.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(text, encoding="utf-8")
     return str(root)
@@ -77,3 +77,9 @@ def test_default_agent_is_set_and_removed_without_touching_other_settings(tmp_pa
     assert json.loads((tmp_path / "opencode.jsonc").read_text()) == {"theme": "x", "default_agent": "agentops"}
     setup_opencode.set_default(False)
     assert json.loads((tmp_path / "opencode.jsonc").read_text()) == {"theme": "x"}
+
+
+def test_a_question_that_mentions_review_is_not_a_review():
+    run = {"title": "support: how do I review a change?", "status": None, "gate": None, "answer": True}
+    assert dashboard.stage(run, 1000) == "answering"
+    assert dashboard.is_review(dict(run, title="review of support: how"))

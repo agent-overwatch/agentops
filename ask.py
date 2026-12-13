@@ -50,7 +50,7 @@ def copy_project(project, target):
         raise ValueError(f"--project must be a git repository: {project}")
     root, total = os.path.realpath(project), 0
     for name in r.stdout.decode("utf-8", "replace").split("\0"):
-        if not name or any(part in SKIP for part in name.split("/")):
+        if not name or any(part.lower() in SKIP for part in name.split("/")):     # Windows ignores case
             continue
         path = os.path.join(root, name)
         if not os.path.isfile(path) or os.path.realpath(path) != os.path.normpath(path):     # no links out

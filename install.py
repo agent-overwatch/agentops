@@ -36,6 +36,7 @@ def used_models(cfg):
     if cfg["final"]["harness"] == "opencode":
         models.append(cfg["final"]["model"])
     models += [cfg["learner"]] if cfg["learner"] else []
+    models += [m for task in cfg["task_types"].values() for m in task["models"]]
     return list(dict.fromkeys(models))
 
 
