@@ -173,9 +173,9 @@ def create_pr(repo, branch, target, title, description, work_item=""):
 
 def azure_state(url):
     """'active, 1 approved, 1 check failed' for an Azure DevOps pull request."""
-    found = re.fullmatch(r"(https://dev\.azure\.com/[^/]+)/.+/pullrequest/(\d+)", url)
-    org, number = found[1], found[2]
-    pr = (rest(org, f"_apis/git/pullrequests/{number}") if pat()
+    found = re.fullmatch(r"(https://dev\.azure\.com/[^/]+)/([^/]+)/(?:.+/)?pullrequest/(\d+)", url)
+    org, project_path, number = found[1], found[2], found[3]
+    pr = (rest(org, f"{project_path}/_apis/git/pullrequests/{number}") if pat()
           else az("repos", "pr", "show", "--id", number, "--organization", org))
     votes = [r.get("vote", 0) for r in pr.get("reviewers") or []]
     words = ["draft" if pr.get("isDraft") else str(pr.get("status", "?"))]

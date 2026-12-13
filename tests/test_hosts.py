@@ -175,6 +175,7 @@ def test_token_reads_state_and_goes_nowhere_else(monkeypatch):
     web = Answers(monkeypatch, {"status": "active", "reviewers": [], "repository": {"project": {"id": "p1"}}},
                   {"value": [{"status": "approved"}, {"status": "rejected"}]})
     assert hosts.azure_state(WEB + "/pullrequest/12") == "active, 1 check failed"
+    assert web.sent[0].full_url.startswith("https://dev.azure.com/acme/My%20Shop/_apis/git/pullrequests/12?")
     assert "CodeReviewId%2Fp1%2F12" in web.sent[1].full_url
     with pytest.raises(RuntimeError):
         hosts.rest("https://example.com/acme", "_apis")
