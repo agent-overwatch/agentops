@@ -15,6 +15,7 @@ import subprocess
 import sys
 
 import config
+import extras
 import finish
 import gate
 import hosts
@@ -199,20 +200,22 @@ def real_verdict(worktree, task, model):
         raise RuntimeError((diff.stderr or diff.stdout).strip() or "git diff failed")
     with open(os.path.join(agentops, "change.diff"), "w", encoding="utf-8") as f:
         f.write(diff.stdout)
-    final = config.load()["final"]
+    cfg = config.load()
+    final = cfg["final"]
     model = model or final["model"]
+    prompt = VERDICT_PROMPT + extras.prompt_text(cfg["extras"]["final"], worktree)
     if final["harness"] == "opencode":
-        return opencode_verdict(worktree, model)
+        return opencode_verdict(worktree, model, prompt)
     r = subprocess.run([shutil.which("claude"), "-p", "--model", model, "--tools", "Read,Grep,Glob",
                         "--strict-mcp-config", "--setting-sources", "user"],
-                       cwd=worktree, input=VERDICT_PROMPT, capture_output=True, text=True, encoding="utf-8",
+                       cwd=worktree, input=prompt, capture_output=True, text=True, encoding="utf-8",
                        errors="replace", timeout=1800)
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout).strip() or "claude failed")
     return r.stdout
 
 
-def opencode_verdict(worktree, model):
+def opencode_verdict(worktree, model, text=VERDICT_PROMPT):
     """The same final review through OpenCode, allowed to read the worktree and nothing else."""
     with open(os.path.join(worktree, "opencode.json"), "w", encoding="utf-8") as f:
         json.dump({"share": "disabled", "autoupdate": False, "small_model": model,
@@ -220,7 +223,7 @@ def opencode_verdict(worktree, model):
                                   "glob": "allow", "grep": "allow", "list": "allow"}}, f)
     prompt = os.path.join(worktree, ".agentops", "verdict-prompt.md")
     with open(prompt, "w", encoding="utf-8") as f:
-        f.write(VERDICT_PROMPT)
+        f.write(text)
     env = gate.safe_env()
     env.update({k: v for k, v in os.environ.items() if k.startswith("OPENROUTER_")})
     # no --auto: whatever the rules above do not allow is refused. The message is one line because of cmd.exe.

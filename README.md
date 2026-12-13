@@ -103,6 +103,18 @@ with any model it offers. `--remove` takes them out. The board shows OpenCode se
 GitHub Copilot models need the account signed in to OpenCode to have a Copilot licence.
 With `roles.final.harness: opencode`, the whole loop runs without Claude.
 
+## Skills, knowledge and tools
+
+In `~/.agentops/config.yaml`, under `roles.coder`, `roles.reviewer` or `roles.final`:
+
+- `skills`: names (looked up in your `.claude/skills` and OpenCode skills folders, then the project's) or folder paths.
+  Their text is added to that role's prompt, and a worker with a list cannot load other skills.
+- `knowledge`: files to add to the prompt, relative to the project or full paths. Up to 40,000 characters each.
+- `tools`: MCP servers in OpenCode's format, for the coder and reviewer. Servers in your own OpenCode settings stay
+  available too. A tool that reaches the network gets around the workers' no-network rule.
+
+A name or file that does not exist stops the run with a message.
+
 ## Pull requests: GitHub and Azure DevOps
 
 The host is read from each repository's `origin` address. AgentOps stores no token.

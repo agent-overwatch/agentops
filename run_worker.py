@@ -25,6 +25,7 @@ import threading
 import time
 
 import config
+import extras
 import gate
 from taskfile import load_task
 
@@ -45,11 +46,15 @@ Rules:
 PONYTAIL = "\n" + open(os.path.join(HERE, "templates", "ponytail.md"), encoding="utf-8").read()
 
 
-def prepare(worktree, task, notes):
+def prepare(worktree, task, notes, extra):
     shutil.copy(os.path.join(HERE, "templates", "opencode.json"), os.path.join(worktree, "opencode.json"))
     cfg_path = os.path.join(worktree, "opencode.json")
     cfg = json.load(open(cfg_path, encoding="utf-8"))
     cfg["small_model"] = MODELS["helper_model"]
+    if extra["tools"]:
+        cfg["mcp"] = extra["tools"]
+    if extra["skills"]:          # the listed ones are in the prompt: no others
+        cfg["permission"]["skill"] = {"*": "deny"}
     json.dump(cfg, open(cfg_path, "w", encoding="utf-8"), indent=2)
     exclude = subprocess.run(["git", "-C", worktree, "rev-parse", "--git-path", "info/exclude"],
                              capture_output=True, text=True).stdout.strip()
@@ -162,12 +167,17 @@ def main():
     task = load_task(a.task)
     worktree = os.path.abspath(a.worktree)
     tier = a.tier or task["tier"]
-    prepare(worktree, task, a.notes)
+    extra = MODELS["extras"]["reviewer" if tier == "review" else "coder"]
+    prepare(worktree, task, a.notes, extra)
+    try:
+        added = extras.prompt_text(extra, worktree)
+    except (OSError, ValueError) as exc:
+        sys.exit(f"worker: {exc}")
     os.makedirs(os.path.join(HERE, "logs"), exist_ok=True)
     slug = re.sub(r"[^a-z0-9]+", "-", os.path.splitext(os.path.basename(a.task))[0].lower())
     log_path = os.path.join(HERE, "logs", f"{slug}-{dt.datetime.now():%Y%m%d-%H%M%S}.jsonl")
     # the task goes into the prompt itself: weaker models often won't open a file they're only pointed at
-    prompt = RULES + ("" if a.no_ponytail else PONYTAIL) + "\n\n# Your task (also saved as .agentops/task.md)\n\n" + task["body"]
+    prompt = RULES + ("" if a.no_ponytail else PONYTAIL) + added + "\n\n# Your task (also saved as .agentops/task.md)\n\n" + task["body"]
     if a.notes:
         prompt += ("\n\n# Fix these problems from the last review (also in .agentops/review.md)\n\n"
                    + open(a.notes, encoding="utf-8").read())
@@ -184,7 +194,7 @@ def main():
                                 "pid": os.getpid(), "task": os.path.abspath(a.task), "tier": tier,
                                 "notes": a.notes and os.path.abspath(a.notes), "ponytail": not a.no_ponytail,
                                 "session": os.environ.get("AGENTOPS_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID"),
-                                "skills": task["skills"] + ([] if a.no_ponytail else ["ponytail"])})
+                                "skills": task["skills"] + extra["skills"] + ([] if a.no_ponytail else ["ponytail"])})
         total += st["cost"]
         print(f"worker: {model} -> {status} in {st['seconds']}s, {st['steps']} steps, {st['tools']} tool calls, "
               f"{st['input']:,} in / {st['output']:,} out tokens, ${st['cost']:.4f}", flush=True)

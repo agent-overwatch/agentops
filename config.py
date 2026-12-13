@@ -16,10 +16,23 @@ def _models(where, value):
     return value
 
 
+def _extras(role, value):
+    lists = {key: value.get(key) or [] for key in ("skills", "knowledge")}
+    for key, items in lists.items():
+        if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+            raise ValueError(f"{PATH}: roles.{role}.{key} must be a list of names")
+    lists["tools"] = value.get("tools") or {}
+    if not isinstance(lists["tools"], dict) or not all(isinstance(t, dict) for t in lists["tools"].values()):
+        raise ValueError(f"{PATH}: roles.{role}.tools must be MCP servers by name, as in OpenCode's settings")
+    if role == "final" and lists["tools"]:
+        raise ValueError(f"{PATH}: roles.final takes no tools: the final review only reads")
+    return lists
+
+
 def load():
     with open(os.path.join(HERE, "models.json"), encoding="utf-8") as f:
         cfg = json.load(f)
-    cfg.update(final={"harness": "claude-code", "model": "opus"}, budget=2.50, pull_requests="ask", azure_token="")
+    cfg.update(final={"harness": "claude-code", "model": "opus"}, budget=2.50, pull_requests="ask", azure_token="", extras={r: _extras(r, {}) for r in HARNESSES})
     if not os.path.isfile(PATH):
         return cfg
     import yaml                          # only needed once there is a settings file
@@ -44,6 +57,7 @@ def load():
         if harness == "opencode" and "models" not in final:
             raise ValueError(f"{PATH}: roles.final needs models when its harness is opencode")
         cfg["final"] = {"harness": harness, "model": _models("roles.final.models", final.get("models", ["opus"]))[0]}
+    cfg["extras"] = {r: _extras(r, roles.get(r) or {}) for r in HARNESSES}
     cfg["pull_requests"] = user.get("pull_requests", "ask")
     if cfg["pull_requests"] not in ("ask", "auto"):
         raise ValueError(f"{PATH}: pull_requests must be ask or auto")
