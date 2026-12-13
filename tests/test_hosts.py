@@ -130,3 +130,17 @@ def test_loop_opens_only_when_set_to_auto(monkeypatch, mode, said):
     monkeypatch.setattr(open_pr, "open_pr", lambda worktree: "https://pr/1")
     monkeypatch.setattr(config, "load", lambda: {"pull_requests": mode})
     assert said in loop.publish("w", TASK, "VERDICT: PASS")
+
+
+def test_short_azure_remote_uses_the_repository_as_project():
+    repo = hosts.parse("https://dev.azure.com/acme/_git/api")
+    assert (repo.project, repo.web) == ("api", "https://dev.azure.com/acme/api/_git/api")
+
+
+def test_task_text_cannot_add_options_or_load_files(work):
+    path, calls = work
+    open_pr.mark_ready(str(path), dict(TASK, body="--auto-complete true\n@secrets.txt\n- a bullet"), "VERDICT: PASS")
+    open_pr.open_pr(str(path))
+    create = calls[-1]
+    lines = create[create.index("--description") + 1:create.index("--work-items")]
+    assert lines and not [line for line in lines if line.startswith(("-", "@"))]

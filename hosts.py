@@ -13,7 +13,7 @@ from collections import namedtuple
 # web: the repository's page. org: the Azure organisation's address ("" on GitHub)
 Repo = namedtuple("Repo", "host name web org project repo")
 AZURE_REMOTES = (
-    r"(?:https://(?:[^@/]+@)?dev\.azure\.com/|git@ssh\.dev\.azure\.com:v3/)(?P<org>[^/]+)/(?P<project>[^/]+)/(?:_git/)?(?P<repo>[^/]+?)",
+    r"(?:https://(?:[^@/]+@)?dev\.azure\.com/|git@ssh\.dev\.azure\.com:v3/)(?P<org>[^/]+)/(?!_git/)(?P<project>[^/]+)/(?:_git/)?(?P<repo>[^/]+?)",
     r"https://(?:[^@/]+@)?dev\.azure\.com/(?P<org>[^/]+)/_git/(?P<repo>[^/]+?)",
     r"https://(?:[^@/]+@)?(?P<org>[\w-]+)\.visualstudio\.com/(?:DefaultCollection/)?(?:(?P<project>[^/]+)/)?_git/(?P<repo>[^/]+?)",
 )
