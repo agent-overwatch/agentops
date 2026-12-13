@@ -167,8 +167,23 @@ def main():
     task = load_task(a.task)
     worktree = os.path.abspath(a.worktree)
     tier = a.tier or task["tier"]
-    extra = MODELS["extras"]["reviewer" if tier == "review" else "coder"]
+    role = "reviewer" if tier == "review" else "coder"
+    # the reviewer runs a task of its own, so what the coding task chose is kept for it (and checked again on reading)
+    saved = os.path.join(worktree, ".agentops", "extras.json")
+    try:
+        chosen = {key: task[key] for key in ("skills", "knowledge", "knowledge_bases")}
+        if role == "reviewer":
+            chosen = {}
+            if os.path.isfile(saved):
+                with open(saved, encoding="utf-8") as f:
+                    chosen = json.load(f)
+        extra = extras.combine(MODELS["extras"][role], chosen, MODELS["knowledge_bases"])
+    except (OSError, ValueError) as exc:
+        sys.exit(f"worker: {exc}")
     prepare(worktree, task, a.notes, extra)
+    if role == "coder":
+        with open(saved, "w", encoding="utf-8") as f:
+            json.dump(chosen, f)
     try:
         added = extras.prompt_text(extra, worktree)
     except (OSError, ValueError) as exc:
@@ -194,7 +209,8 @@ def main():
                                 "pid": os.getpid(), "task": os.path.abspath(a.task), "tier": tier,
                                 "notes": a.notes and os.path.abspath(a.notes), "ponytail": not a.no_ponytail,
                                 "session": os.environ.get("AGENTOPS_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID"),
-                                "skills": task["skills"] + extra["skills"] + ([] if a.no_ponytail else ["ponytail"])})
+                                "given": extras.given(extra),
+                                "skills": extra["skills"] + ([] if a.no_ponytail else ["ponytail"])})
         total += st["cost"]
         print(f"worker: {model} -> {status} in {st['seconds']}s, {st['steps']} steps, {st['tools']} tool calls, "
               f"{st['input']:,} in / {st['output']:,} out tokens, ${st['cost']:.4f}", flush=True)

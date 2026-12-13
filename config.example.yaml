@@ -32,5 +32,8 @@ pull_requests: ask              # "auto": push and open one when checks, gate an
 # azure_devops:
 #   token: ""                    # personal access token, scope Code: read and write. Leave out to use `az login`.
 
+# knowledge_bases:               # names that roles and tasks can use
+#   billing: C:/docs/billing/index.md
+
 limits:
   openrouter_daily_usd: 2.50                  # a warning, not a stop

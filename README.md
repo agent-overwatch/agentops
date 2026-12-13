@@ -118,6 +118,13 @@ In `~/.agentops/config.yaml`, under `roles.coder`, `roles.reviewer` or `roles.fi
 
 A name or file that does not exist stops the run with a message.
 
+**Per task.** A task header can add `skills:`, `knowledge:` and `knowledge_bases:` (comma-separated) to what its roles
+already have. A task can only name skills, files inside the project, and bases listed under the top-level
+`knowledge_bases:` setting (`name: path/to/index.md`), never other paths. The reviewer and final review get the same.
+
+**What was used.** Each worker card on the dashboard shows what it was given and which knowledge base documents it
+opened. A document that was listed by another command than `read` or a shell command is not counted.
+
 ## Pull requests: GitHub and Azure DevOps
 
 The host is read from each repository's `origin` address. AgentOps stores no token.

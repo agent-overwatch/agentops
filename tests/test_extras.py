@@ -6,6 +6,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config  # noqa: E402
+import dashboard  # noqa: E402
 import extras  # noqa: E402
 import loop  # noqa: E402
 import run_worker  # noqa: E402
@@ -66,7 +67,7 @@ def test_final_review_prompt_gets_its_list(tmp_path, monkeypatch, project):
     seen = []
     monkeypatch.setattr(loop, "opencode_verdict", lambda worktree, model, text: seen.append(text) or "VERDICT: PASS")
     monkeypatch.setattr(loop.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
-    loop.real_verdict(str(project), {"body": "b"}, None)
+    loop.real_verdict(str(project), {"body": "b", "skills": [], "knowledge": [], "knowledge_bases": []}, None)
     assert "GET /items" in seen[0] and seen[0].startswith("You are the final reviewer")
 
 
@@ -88,3 +89,32 @@ def test_knowledge_base_gives_the_index_and_a_copy_of_the_documents(tmp_path, pr
 def test_knowledge_base_needs_a_full_path(project):
     with pytest.raises(ValueError):
         extras.prompt_text({"skills": [], "knowledge": [], "knowledge_bases": ["docs/api.md"]}, str(project))
+
+
+ROLE = {"skills": ["style"], "knowledge": [], "knowledge_bases": [], "tools": {}}
+
+
+def test_task_adds_to_its_role():
+    merged = extras.combine(ROLE, {"skills": ["ponytail", "api"], "knowledge_bases": ["billing"]},
+                            {"billing": "C:/k/billing/index.md"})
+    assert merged["skills"] == ["style", "api"] and merged["knowledge_bases"] == ["C:/k/billing/index.md"]
+    assert extras.given(merged) == ["knowledge base billing"]
+
+
+@pytest.mark.parametrize("chosen", [{"skills": ["../x"]}, {"skills": ["C:/x"]}, {"knowledge": [os.path.abspath("x.md")]},
+                                    {"knowledge_bases": ["C:/k/index.md"]}])
+def test_a_task_cannot_reach_outside(chosen):
+    with pytest.raises(ValueError):
+        extras.combine(ROLE, chosen, {})
+
+
+def test_dashboard_reports_the_documents_opened(tmp_path):
+    log = tmp_path / "t-20260101-000000.jsonl"
+    events = [{"type": "agentops_start", "model": "a/b", "at": "2026-01-01T00:00:00", "given": ["knowledge base billing"]}]
+    for tool, key, value in (("read", "filePath", "C:\\w\\.agentops\\kb\\1-billing\\rules\\refunds.md"),
+                             ("bash", "command", "cat .agentops/kb/1-billing/rules/refunds.md"),
+                             ("glob", "pattern", ".agentops/kb/1-billing/other.md")):
+        events.append({"part": {"type": "tool", "tool": tool, "state": {"input": {key: value}}}})
+    log.write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
+    run = dashboard.parse(str(log))
+    assert run["opened"] == ["billing/rules/refunds.md"] and run["given"] == ["knowledge base billing"]

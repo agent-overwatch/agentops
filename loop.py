@@ -203,7 +203,8 @@ def real_verdict(worktree, task, model):
     cfg = config.load()
     final = cfg["final"]
     model = model or final["model"]
-    prompt = VERDICT_PROMPT + extras.prompt_text(cfg["extras"]["final"], worktree)
+    extra = extras.combine(cfg["extras"]["final"], task, cfg["knowledge_bases"])
+    prompt = VERDICT_PROMPT + extras.prompt_text(extra, worktree)
     if final["harness"] == "opencode":
         return opencode_verdict(worktree, model, prompt)
     r = subprocess.run([shutil.which("claude"), "-p", "--model", model, "--tools", "Read,Grep,Glob",

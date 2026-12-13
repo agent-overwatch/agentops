@@ -36,10 +36,17 @@ Start-Sleep -Seconds 10
 $n.Dispose()"""
 
 
+def opened_documents(tool_input):
+    """The knowledge base documents a read or shell command names, as base/path."""
+    text = " ".join(str(v) for v in tool_input.values()).replace("\\", "/")
+    return [f"{base}/{doc}" for base, doc in re.findall(
+        r"\.agentops/kb/\d+-([\w-]+)/([^\s\"']+\.(?:mdx?|txt|rst|adoc|csv|json|ya?ml))\b", text)]
+
+
 def parse(path, keep=8):
     name = re.sub(r"-\d{8}-\d{6}$", "", os.path.basename(path)[:-len(".jsonl")])
     run = {"title": name, "worktree": name, "revision": False, "models": [], "events": [], "cost": 0.0,
-           "tools": 0, "start": None, "opencode": set(), "seconds": None, "status": None, "gate": None, "session": None, "said": "", "report": "", "skills": None, "id": os.path.basename(path)[:-len(".jsonl")]}
+           "tools": 0, "start": None, "opencode": set(), "seconds": None, "status": None, "gate": None, "session": None, "said": "", "report": "", "skills": None, "given": [], "opened": [], "id": os.path.basename(path)[:-len(".jsonl")]}
     for line in open(path, encoding="utf-8", errors="replace"):
         try:
             e = json.loads(line)
@@ -52,7 +59,7 @@ def parse(path, keep=8):
             run["start"] = run["start"] or dt.datetime.fromisoformat(e["at"]).timestamp()
             run["models"].append({"name": e["model"].split("/")[-1], "status": "running", "cost": 0.0})
             run.update({k: e[k] for k in ("title", "worktree", "revision", "session", "skills", "pid", "task", "tier", "notes",
-                                             "ponytail") if k in e})
+                                             "ponytail", "given") if k in e})
             run["status"] = run["seconds"] = None
         elif kind == "agentops_end" and run["models"]:
             run["models"][-1]["status"] = run["status"] = e["status"]
@@ -65,7 +72,12 @@ def parse(path, keep=8):
                 run["models"][-1]["cost"] += part.get("cost") or 0
         elif part.get("type") == "tool":
             run["tools"] += 1
-            run["events"].append(describe(part.get("tool", ""), (part.get("state") or {}).get("input") or {}))
+            used = (part.get("state") or {}).get("input") or {}
+            run["events"].append(describe(part.get("tool", ""), used))
+            if part.get("tool") in ("read", "bash"):
+                for doc in opened_documents(used):
+                    if doc not in run["opened"]:
+                        run["opened"].append(doc)
         elif part.get("type") == "text":
             run["said"] = " ".join(part.get("text", "").split())[:300]
             run["report"] = part.get("text", "").strip()[:2000]
@@ -243,7 +255,7 @@ def read_state(hours):
             "model": " \u2192 ".join(m["name"] for m in run["models"]), "state": what, "start": run["start"],
             "seconds": seconds, "tools": run["tools"], "usage": f"${run['cost']:.4f}",
             "handed": "folder " + re.split(r"[\\/]", run["worktree"])[-1], "returned": run["said"] if not live else "",
-            "events": run["events"], "skills": run["skills"], "id": run["id"], "report": readable(run["report"]),
+            "events": run["events"], "skills": run["skills"], "given": run["given"], "opened": run["opened"], "id": run["id"], "report": readable(run["report"]),
             "can_stop": live and bool(run.get("pid")), "can_rerun": can_rerun(run, what)})
     for task in tasks.values():
         task["agents"].sort(key=lambda a: a["start"])
@@ -307,12 +319,15 @@ const open = new Map(), shown = new Map(), logs = {};   // shown: card key -> ag
 let filter = null, showIdle = false, last = '';
 const skills = list => `<div class="small">skills: ${list === null ? 'not recorded' : list.length ?
   list.map(s => `<span class="skill">${esc(s)}</span>`).join('') : 'none loaded'}</div>`;
+const used = a => !(a.given || []).length ? '' : `<div class="small">given: ${a.given.map(esc).join(', ')}${
+  a.given.some(g => g.startsWith('knowledge base ')) ?
+  '<br>opened: ' + (a.opened.length ? a.opened.map(esc).join(', ') : 'no documents from the knowledge base') : ''}</div>`;
 function box(a, key) {
   const live = LIVE.includes(a.state);
   return `<div class="box agent ${live ? 'live' : ''}" data-key="${esc(key)}" data-id="${esc(a.id)}"><b>${esc(a.title)}</b>
     <span class="tag ${a.state.replace(' ', '')}">${esc(a.state)}</span>
     <div class="small">${esc(a.model)} - ${dur(a.seconds)} - ${a.tools} tool calls - ${esc(a.usage)}</div>
-    ${skills(a.skills)}
+    ${skills(a.skills)}${used(a)}
     ${a.handed ? `<div class="small">&#8595; handed: ${esc(a.handed.slice(0, 90))}</div>` : ''}
     ${a.returned ? `<div class="small">&#8593; returned: ${esc(a.returned.slice(0, 110))}</div>` : ''}
     ${live && a.events.length ? `<div class="small">now: ${esc(a.events.at(-1).slice(0, 90))}</div>` : ''}

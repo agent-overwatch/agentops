@@ -84,6 +84,34 @@ def knowledge_bases(indexes, worktree):
     return parts
 
 
+def combine(role_extra, chosen, named):
+    """A role's lists plus what the task asks for. `named` is the settings file's knowledge bases. A task file may be
+    written by a model, so it can only name skills, files inside the project and bases listed in the settings."""
+    skills = [s for s in chosen.get("skills") or [] if s != "ponytail"]     # run_worker adds ponytail itself
+    for name in skills:
+        if not re.fullmatch(r"\w[\w.-]*", name):
+            raise ValueError(f"a task can name a skill, not a path: {name}")
+    files = chosen.get("knowledge") or []
+    for name in files:
+        if os.path.isabs(os.path.expanduser(name)):
+            raise ValueError(f"a task's knowledge files must be inside the project: {name}")
+    for name in chosen.get("knowledge_bases") or []:
+        if name not in named:
+            raise ValueError(f"knowledge base not in the settings file: {name}")
+    merged = dict(role_extra)
+    merged["skills"] = list(dict.fromkeys([*role_extra["skills"], *skills]))
+    merged["knowledge"] = list(dict.fromkeys([*role_extra["knowledge"], *files]))
+    bases = [*role_extra.get("knowledge_bases", []), *(chosen.get("knowledge_bases") or [])]
+    merged["knowledge_bases"] = list(dict.fromkeys(named.get(b, b) for b in bases))
+    return merged
+
+
+def given(extra):
+    """What the dashboard shows as handed to a worker, besides its skills."""
+    return ([f"knowledge {name}" for name in extra["knowledge"]]
+            + [f"knowledge base {os.path.basename(os.path.dirname(os.path.expanduser(i)))}" for i in extra.get("knowledge_bases", [])])
+
+
 def prompt_text(extra, worktree):
     """Text to add to the role's prompt: "" when nothing is listed."""
     parts = [f"# Skill: {name}\n\n{_read(find_skill(name, worktree))}" for name in extra["skills"]]

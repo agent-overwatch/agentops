@@ -6,6 +6,8 @@
     forbidden: src/legacy/*
     checks: python -m pytest -q | python -m ruff check .
     finish: python tools/bump_version.py
+    skills: house-style
+    knowledge_bases: billing
     tier: free
     ---
     (the instructions for the worker, in markdown)
@@ -34,6 +36,8 @@ def load_task(path):
         "work_item": head.get("work_item", "").lstrip("#"),
         "tier": head.get("tier", "free"),
         "skills": split(head.get("skills", "")),
+        "knowledge": split(head.get("knowledge", "")),
+        "knowledge_bases": split(head.get("knowledge_bases", "")),
         "body": body.strip(),
         "path": path,
     }
