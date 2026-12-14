@@ -7,6 +7,8 @@ import re
 HERE = os.path.dirname(os.path.abspath(__file__))
 PATH = os.path.join(os.path.expanduser("~"), ".agentops", "config.yaml")
 MODEL_NAME = re.compile(r"[\w.~:@-]+(/[\w.~:@-]+)*")     # a name reaches cmd.exe, so nothing else gets in
+SERVER_NAME = re.compile(r"[a-z][a-z0-9-]*")              # no "_": it separates server from tool
+TOOL_NAME = re.compile(r"[A-Za-z0-9_.*-]+")
 TASK_TYPES = {                   # besides "development", which is loop.py. The settings file can change or add to these
     "support": ("help with a problem or question about how something works or should be done",
                 "Find the answer in the documentation first, then the code. Give the steps to take, in order."),
@@ -37,6 +39,35 @@ def _extras(role, value):
     return lists
 
 
+def _mcp_servers(user):
+    if not isinstance(user or {}, dict):
+        raise ValueError(f"{PATH}: mcp_servers must be servers by name")
+    servers = {}
+    for name, entry in (user or {}).items():
+        if not isinstance(name, str) or not SERVER_NAME.fullmatch(name):
+            raise ValueError(f"{PATH}: mcp_servers.{name}: use a lower-case name with no underscore")
+        if not isinstance(entry, dict):
+            raise ValueError(f"{PATH}: mcp_servers.{name} must be a mapping, as in OpenCode's settings")
+        allow = entry.get("allow") or []
+        if not isinstance(allow, list) or not all(
+                isinstance(a, str) and TOOL_NAME.fullmatch(a) and a.strip("*") for a in allow):
+            raise ValueError(f"{PATH}: mcp_servers.{name}.allow must be tool names, optionally with * (not * alone)")
+        servers[name] = {"entry": {k: v for k, v in entry.items() if k != "allow"}, "allow": allow}
+    return servers
+
+
+def mcp_for(cfg, kind):
+    """The servers a task type may use, and the tool permissions it gets: f"{server}_{tool pattern}"."""
+    servers, allowed = {}, []
+    for name in (cfg["task_types"].get(kind) or {}).get("mcp") or []:
+        server = cfg["mcp_servers"][name]
+        if not server["allow"]:
+            continue
+        servers[name] = server["entry"]
+        allowed += [f"{name}_{pattern}" for pattern in server["allow"]]
+    return servers, allowed
+
+
 def _task_types(user, cfg):
     types = {name: {"description": d, "instructions": i} for name, (d, i) in TASK_TYPES.items()}
     for name, value in (user or {}).items():
@@ -46,9 +77,14 @@ def _task_types(user, cfg):
     for name, task in types.items():
         task["models"] = (_models(f"task_types.{name}.models", task["models"]) if "models" in task
                           else cfg["tiers"]["cheap"])
+        tools = task.pop("tools", None) or []
+        if not isinstance(tools, list):
+            raise ValueError(f"{PATH}: task_types.{name}.tools must be a list of registered server names")
+        for tool in tools:
+            if not isinstance(tool, str) or tool not in cfg["mcp_servers"]:
+                raise ValueError(f"{PATH}: task_types.{name}.tools names a server that is not registered: {tool}")
+        task["mcp"] = tools
         task["extra"] = _extras(f"task_types.{name}", task)
-        if task["extra"]["tools"]:
-            raise ValueError(f"{PATH}: task_types.{name} takes no tools: these tasks only read")
     return types
 
 
@@ -57,6 +93,7 @@ def load():
         cfg = json.load(f)
     cfg.update(final={"harness": "claude-code", "model": "opus"}, budget=2.50, pull_requests="ask", azure_token="", learner="", knowledge_bases={}, extras={r: _extras(r, {}) for r in HARNESSES})
     if not os.path.isfile(PATH):
+        cfg["mcp_servers"] = _mcp_servers(None)
         cfg["task_types"] = _task_types({}, cfg)
         return cfg
     import yaml                          # only needed once there is a settings file
@@ -91,6 +128,7 @@ def load():
     if not isinstance(bases, dict) or not all(isinstance(v, str) for v in bases.values()):
         raise ValueError(f"{PATH}: knowledge_bases must be names, each with the path to its index file")
     cfg["knowledge_bases"] = bases
+    cfg["mcp_servers"] = _mcp_servers(user.get("mcp_servers"))
     cfg["task_types"] = _task_types(user.get("task_types"), cfg)
     cfg["pull_requests"] = user.get("pull_requests", "ask")
     if cfg["pull_requests"] not in ("ask", "auto"):

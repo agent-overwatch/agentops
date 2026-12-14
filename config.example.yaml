@@ -35,9 +35,19 @@ pull_requests: ask              # "auto": push and open one when checks, gate an
 # knowledge_bases:               # names that roles and tasks can use
 #   billing: C:/docs/billing/index.md
 
+# mcp_servers:                   # read-only MCP servers a task type may use. Give them a read-only token.
+#   ado:
+#     type: local
+#     command: [npx, -y, your-ado-server]
+#     environment:
+#       ADO_TOKEN: <read-only token>   # a token that can only read; never commit your own copy
+#     allow: [list_runs, 'get_*']             # tool names this server may expose; * is a wildcard, not * alone
+
 # roles.learner (under roles above): models: [...]   # for python learn.py. It is sent what your sessions said.
 
 # task_types:                    # support and investigation are built in; change them or add your own (python ask.py --list)
+#   investigation:
+#     tools: [ado]               # MCP servers from mcp_servers above; only their allow-listed tools are given
 #   support:
 #     knowledge_bases: [billing]
 #   release-notes:

@@ -33,3 +33,28 @@ def test_roles_replace_the_built_in_models(tmp_path, monkeypatch):
 def test_bad_settings_are_refused(tmp_path, monkeypatch, text):
     with pytest.raises(ValueError):
         load(tmp_path, monkeypatch, text)
+
+
+ADO = "mcp_servers:\n  ado:\n    type: local\n    command: [srv]\n    allow: [list_runs, 'get_*']\n"
+
+
+def test_a_task_type_gets_only_allowed_tools(tmp_path, monkeypatch):
+    cfg = load(tmp_path, monkeypatch, ADO + "task_types:\n  investigation:\n    tools: [ado]\n")
+    mcp, allowed = config.mcp_for(cfg, "investigation")
+    assert mcp == {"ado": {"type": "local", "command": ["srv"]}}
+    assert allowed == ["ado_list_runs", "ado_get_*"]
+    assert config.mcp_for(cfg, "support") == ({}, [])
+
+
+def test_a_server_without_allow_gives_nothing(tmp_path, monkeypatch):
+    text = "mcp_servers:\n  ado: {type: local, command: [srv]}\ntask_types:\n  investigation:\n    tools: [ado]\n"
+    assert config.mcp_for(load(tmp_path, monkeypatch, text), "investigation") == ({}, [])
+
+
+@pytest.mark.parametrize("text", [ADO.replace("list_runs, 'get_*'", "'*'"),
+                                  ADO.replace("list_runs, 'get_*'", "'**'"),
+                                  ADO.replace("  ado:", "  my_ado:"),
+                                  "task_types:\n  investigation:\n    tools: [nope]\n"])
+def test_bad_server_settings_are_refused(tmp_path, monkeypatch, text):
+    with pytest.raises(ValueError):
+        load(tmp_path, monkeypatch, text)
