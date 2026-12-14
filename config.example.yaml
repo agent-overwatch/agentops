@@ -1,6 +1,6 @@
 # AgentOps settings. Copy to ~/.agentops/config.yaml. Anything left out keeps the built-in value (models.json).
-# Model names are the ones `opencode models` lists. Model keys and sign-ins stay in each tool. The only secret that may go here
-# is the Azure DevOps token, in your own copy: never commit or share a file that holds it.
+# Model names are the ones `opencode models` lists. Model keys and sign-ins stay in each tool. Credentials may go here only
+# as the Azure DevOps token or in MCP server environment entries, in your own copy: never commit or share a file that holds one.
 
 roles:
   coder:

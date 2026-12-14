@@ -14,6 +14,7 @@ import threading
 import time
 
 import config
+import gate
 
 CACHE = os.path.join(os.path.expanduser("~"), ".agentops", "mcp_tools.json")
 NOT_LISTED = "not listed yet: run python mcp_tools.py list"
@@ -52,6 +53,8 @@ def _read(lines, msg_id, deadline):
             msg = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(msg, dict):
+            continue
         if msg.get("id") == msg_id:
             if "error" in msg:
                 raise ValueError("the server returned an error")
@@ -68,7 +71,7 @@ def list_tools(entry, timeout=60):
     exe = shutil.which(command[0])       # on Windows a .cmd server is only found by its full path
     if not exe:
         raise ValueError(f"command not found: {command[0]}")
-    env = dict(os.environ)
+    env = gate.safe_env()
     extra = entry.get("environment")
     if isinstance(extra, dict):
         env.update({str(k): str(v) for k, v in extra.items()})
@@ -103,7 +106,8 @@ def list_tools(entry, timeout=60):
                     proc.stdin.close()
                 except OSError:
                     pass
-            proc.kill()
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True) if os.name == "nt" \
+                else proc.kill()
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:

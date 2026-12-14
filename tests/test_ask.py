@@ -188,3 +188,40 @@ def test_no_evidence_is_reported_when_no_call_succeeded(tmp_path, monkeypatch):
     monkeypatch.setattr(ask, "run_one", fake)
     said, _ = ask.answer(cfg, "investigation", "why?")
     assert said.startswith("No evidence was collected from ado.")
+
+
+def test_a_failed_call_is_reported_to_the_reviewer_as_failed(tmp_path, monkeypatch):
+    cfg = investigation_with_ado(tmp_path, monkeypatch)
+    seen = []
+
+    def fake(folder, models, prompt, title, log_path, mcp=None, allowed=()):
+        seen.append(prompt)
+        if mcp:
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "tool_use", "part": {"type": "tool", "tool": "ado_get_log",
+                        "state": {"status": "error", "input": {"id": 1}, "error": "denied"}}}) + "\n")
+        return "draft" if len(seen) == 1 else "VERDICT: OK"
+
+    monkeypatch.setattr(ask, "run_one", fake)
+    said, open_points = ask.answer(cfg, "investigation", "why?")
+    note = seen[1]
+    assert "failed" in note and "no evidence was collected" in note
+    assert ".agentops/evidence/001-ado_get_log.md" in note
+    assert said.startswith("No evidence was collected from ado.")
+    assert open_points == ""
+
+
+def test_a_server_started_for_a_worker_does_not_get_the_model_key(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setenv("OPENROUTER_API_KEY", "model-key")
+    monkeypatch.setattr(loop.shutil, "which", lambda name: name)
+
+    def fake(cmd, **kwargs):
+        seen["env"] = kwargs["env"]
+        return subprocess.CompletedProcess(cmd, 0, '{"type":"text","part":{"type":"text","text":"ok"}}\n', "")
+
+    monkeypatch.setattr(loop.subprocess, "run", fake)
+    (tmp_path / ".agentops").mkdir()
+    loop.opencode_verdict(str(tmp_path), "m/x", "q", mcp={"ado": {"type": "local", "command": ["srv"]}})
+    server = json.loads(seen["env"]["OPENCODE_CONFIG_CONTENT"])["mcp"]["ado"]
+    assert server["environment"]["OPENROUTER_API_KEY"] == ""

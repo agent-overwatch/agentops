@@ -377,8 +377,9 @@ function showTools(d) {
       <td>${esc(t.name)} <span class="dim">${esc(t.description)}</span></td></tr>`).join('')).join('');
   const count = list.reduce((n, s) => n + s.tools.length, 0);
   const at = list.map(s => s.at).filter(Boolean).sort().at(-1);
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   document.getElementById('tools').innerHTML = `<details data-id="tools" ${isOpen ? 'open' : ''}><summary>Tools
-    <span class="dim">${list.length} servers, ${count} tools${list.some(s => s.error) ? ' - some not listed' : ''}${at ? ' - listed ' + esc(at) : ''}</span></summary>
+    <span class="dim">${plural(list.length, 'server')}, ${plural(count, 'tool')}${list.some(s => s.error) ? ' - some not listed' : ''}${at ? ' - listed ' + esc(at) : ''}</span></summary>
     <table><tr><th>Server</th><th>Allowed</th><th>Tool</th></tr>${rows || '<tr><td colspan="3" class="dim">No MCP servers registered.</td></tr>'}</table></details>`;
 }
 function past(t) {

@@ -1,5 +1,6 @@
 """Settings: models.json, with ~/.agentops/config.yaml (config.example.yaml) laid over it. The file is read only from
-the user's home folder, never from a repository. The one secret it may hold is the Azure DevOps token."""
+the user's home folder, never from a repository. The secrets it may hold are the Azure DevOps token and MCP server
+environment entries."""
 import json
 import os
 import re
