@@ -15,6 +15,7 @@ import urllib.parse
 
 import config
 import hosts
+import mcp_tools
 from adapters import claude_code, opencode
 from adapters.claude_code import TAILS, your_move
 from adapters.common import LOG_LINES, describe, folder, readable
@@ -277,8 +278,12 @@ def read_state(hours):
         task["pipeline"] = pipeline(task)
     order = sorted(tasks.items(), key=lambda kv: (kv[0] != "", kv[1]["state"] == "working" or kv[1]["busy"] > 0, kv[1]["last"]),
                    reverse=True)
+    try:
+        mcp = mcp_tools.view(config.load())
+    except Exception:                       # a settings file that cannot be read must not blank the board
+        mcp = []
     return {"tasks": [dict(v, id=k) for k, v in order], "today": spent, "budget": BUDGET, "workers": workers,
-            "claude": claude}
+            "claude": claude, "mcp": mcp}
 
 
 PAGE = r"""<!doctype html><meta charset="utf-8"><title>agentops</title><meta name="viewport" content="width=device-width">
@@ -316,7 +321,7 @@ button{margin:6px 6px 0 0;background:#2c333b;color:#e6e6e6;border:1px solid #4a5
 .past{margin-top:14px;overflow-x:auto}.past table{margin:6px 0 0}
 table{border-collapse:collapse;margin:0 16px 12px;font-size:13px}td,th{padding:3px 18px 3px 0;text-align:left}
 .near{color:#f2a623}.over{color:#ff6b6b;font-weight:700}
-</style><h1>agentops <span id="sum" class="dim"></span></h1><div id="costs"></div><div id="board"></div><div id="tip" hidden></div>
+</style><h1>agentops <span id="sum" class="dim"></span></h1><div id="costs"></div><div id="tools"></div><div id="board"></div><div id="tip" hidden></div>
 <script>
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const LIVE = ['working','coding','answering','reviewing','checks','handing over'];
@@ -363,6 +368,18 @@ function money(d) {
       v => `<td>${v.runs}</td><td>$${v.cost.toFixed(4)}</td>`)}</table>
     <table><tr><th>Model (sessions on this board)</th><th>Tokens out</th><th>Tokens in, incl. cache</th></tr>${rows(
       d.claude, v => `<td>${k(v.out)}</td><td>${k(v.in)}</td>`)}</table></details>`;
+}
+function showTools(d) {
+  const list = d.mcp || [], isOpen = open.get('tools') ?? false;
+  const rows = list.map(s => s.error
+    ? `<tr><td>${esc(s.name)}</td><td class="near" colspan="2">${esc(s.error)}</td></tr>`
+    : s.tools.map(t => `<tr><td>${esc(s.name)}</td><td>${t.allowed ? 'allowed' : ''}</td>
+      <td>${esc(t.name)} <span class="dim">${esc(t.description)}</span></td></tr>`).join('')).join('');
+  const count = list.reduce((n, s) => n + s.tools.length, 0);
+  const at = list.map(s => s.at).filter(Boolean).sort().at(-1);
+  document.getElementById('tools').innerHTML = `<details data-id="tools" ${isOpen ? 'open' : ''}><summary>Tools
+    <span class="dim">${list.length} servers, ${count} tools${list.some(s => s.error) ? ' - some not listed' : ''}${at ? ' - listed ' + esc(at) : ''}</span></summary>
+    <table><tr><th>Server</th><th>Allowed</th><th>Tool</th></tr>${rows || '<tr><td colspan="3" class="dim">No MCP servers registered.</td></tr>'}</table></details>`;
 }
 function past(t) {
   if (!t.handovers.length) return '<div class="small past">No handovers or escalations in this session.</div>';
@@ -424,6 +441,7 @@ function render(d) {
   document.querySelectorAll('pre[data-log]').forEach(p => {
     if (p.scrollHeight - p.scrollTop - p.clientHeight > 4) scrolled[p.dataset.log] = p.scrollTop; });
   money(d);
+  showTools(d);
   const chosen = d.tasks.find(t => t.id && t.id === location.hash.slice(1));
   sum.textContent = `${d.tasks.filter(busy).length} working, ${d.tasks.filter(t => t.urgent).length} need you - $${d.today.toFixed(3)} OpenRouter today`;
   board.innerHTML = chosen ? full(chosen) : list(d);
