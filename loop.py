@@ -216,17 +216,22 @@ def real_verdict(worktree, task, model):
     return r.stdout
 
 
-def opencode_verdict(worktree, model, text=VERDICT_PROMPT, log=None):
+def opencode_verdict(worktree, model, text=VERDICT_PROMPT, log=None, mcp=None, allowed=()):
     """The same final review through OpenCode, allowed to read the worktree and nothing else."""
+    rules = {"*": "deny", "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny"},
+             "glob": "allow", "grep": "allow", "list": "allow"}
+    rules.update({name: "allow" for name in allowed})    # after "*": the last match wins
     with open(os.path.join(worktree, "opencode.json"), "w", encoding="utf-8") as f:
-        json.dump({"share": "disabled", "autoupdate": False, "small_model": model,
-                   "permission": {"*": "deny", "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny"},
-                                  "glob": "allow", "grep": "allow", "list": "allow"}}, f)
+        json.dump({"share": "disabled", "autoupdate": False, "small_model": model, "permission": rules}, f)
     prompt = os.path.join(worktree, ".agentops", "verdict-prompt.md")
     with open(prompt, "w", encoding="utf-8") as f:
         f.write(text)
     env = gate.safe_env()
     env.update({k: v for k, v in os.environ.items() if k.startswith("OPENROUTER_")})
+    if mcp:      # the token lives only in the environment, never in a file the worker can read
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(
+            {"mcp": {name: {**entry, "enabled": True} for name, entry in mcp.items()}})
+
     # no --auto: whatever the rules above do not allow is refused. The message is one line because of cmd.exe.
     r = subprocess.run([shutil.which("opencode"), "run", "-m", model, "--dir", worktree, "--format", "json",
                         "--file", prompt, "--", "Follow the instructions in the attached file."],

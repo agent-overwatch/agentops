@@ -62,7 +62,7 @@ def copy_project(project, target):
         shutil.copyfile(path, os.path.join(target, name))
 
 
-def run_one(folder, models, prompt, title, log_path):
+def run_one(folder, models, prompt, title, log_path, mcp=None, allowed=()):
     """Asks the first model that answers, and records the run for the dashboard."""
     error = None
     for model in models:
@@ -73,7 +73,10 @@ def run_one(folder, models, prompt, title, log_path):
             log.write(json.dumps(meta) + "\n")
         status = "error"
         try:
-            said = loop.opencode_verdict(folder, model, prompt, log_path)
+            if mcp:      # keywords only when there are tools, so old callers and fakes keep working
+                said = loop.opencode_verdict(folder, model, prompt, log_path, mcp=mcp, allowed=allowed)
+            else:
+                said = loop.opencode_verdict(folder, model, prompt, log_path)
             status = "done"
             return said
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
@@ -107,14 +110,16 @@ def answer(cfg, kind, question, project=None):
                 context += f"\n\n# Lessons from earlier sessions on this project\n\n{f.read()}"
         prompt = PROMPT.format(type=kind, instructions=task["instructions"], question=question) + context
         log = lambda name: os.path.join(logs, f"{name}-{stamp}.jsonl")
-        draft = run_one(folder, task["models"], prompt, f"{kind}: {short}", log(kind))
+        mcp, allowed = config.mcp_for(cfg, kind)
+        draft = run_one(folder, task["models"], prompt, f"{kind}: {short}", log(kind), mcp, allowed)
         check = lambda text: run_one(folder, cfg["tiers"]["review"], CHECK.format(question=question, answer=text) + context,
                                      f"review of {kind}: {short}", log(f"review-{kind}"))
         verdict = check(draft)
         if verdict.lstrip().upper().startswith("VERDICT: OK"):
             return draft, ""
         draft = run_one(folder, task["models"], f"{prompt}\n\n# Your earlier draft\n{draft}\n\n# A reviewer found these "
-                        f"problems. Fix the real ones and answer the task again.\n{verdict}", f"{kind}: {short}", log(kind))
+                        f"problems. Fix the real ones and answer the task again.\n{verdict}", f"{kind}: {short}", log(kind),
+                        mcp, allowed)
         verdict = check(draft)
         return draft, "" if verdict.lstrip().upper().startswith("VERDICT: OK") else verdict
 

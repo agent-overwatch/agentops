@@ -64,6 +64,42 @@ def test_own_types_and_reserved_names(tmp_path, monkeypatch):
         config.load()
 
 
+def test_tools_are_allowed_and_the_token_stays_out_of_the_folder(tmp_path, monkeypatch):
+    (tmp_path / ".agentops").mkdir()
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["env"] = kw["env"]
+        return subprocess.CompletedProcess(cmd, 0, '{"type":"text","part":{"type":"text","text":"ok"}}\n', "")
+
+    monkeypatch.setattr(loop.subprocess, "run", fake_run)
+    monkeypatch.setattr(loop.shutil, "which", lambda name: name)
+    loop.opencode_verdict(str(tmp_path), "m/x", "q", mcp={"ado": {"type": "local", "command": ["srv"],
+                          "environment": {"T": "s3cret"}}}, allowed=["ado_list_runs"])
+    rules = json.loads((tmp_path / "opencode.json").read_text())["permission"]
+    assert list(rules)[0] == "*" and rules["*"] == "deny" and rules["ado_list_runs"] == "allow"
+    assert not any("s3cret" in p.read_text(errors="ignore") for p in tmp_path.rglob("*") if p.is_file())
+    assert json.loads(seen["env"]["OPENCODE_CONFIG_CONTENT"])["mcp"]["ado"]["environment"]["T"] == "s3cret"
+
+
+def test_tools_go_to_the_draft_and_revision_but_not_the_review(tmp_path, monkeypatch):
+    path = tmp_path / "c.yaml"
+    monkeypatch.setattr(config, "PATH", str(path))
+    path.write_text("mcp_servers:\n  ado:\n    type: local\n    command: [srv]\n    allow: [list_runs]\n"
+                    "task_types:\n  investigation:\n    tools: [ado]\n", encoding="utf-8")
+    seen = []
+
+    def fake(folder, models, prompt, title, log_path, mcp=None, allowed=()):
+        seen.append((mcp, allowed))
+        return "draft" if len(seen) == 1 else "VERDICT: OK"
+
+    monkeypatch.setattr(ask, "run_one", fake)
+    monkeypatch.setattr(ask, "HERE", str(tmp_path))
+    ask.answer(config.load(), "investigation", "why?")
+    assert seen[0] == ({"ado": {"type": "local", "command": ["srv"]}}, ["ado_list_runs"])
+    assert seen[1] == (None, ())
+
+
 def test_an_answering_run_is_shown_as_such():
     run = {"title": "support: how", "status": None, "gate": None, "answer": True}
     assert dashboard.stage(run, 1) == "answering"
