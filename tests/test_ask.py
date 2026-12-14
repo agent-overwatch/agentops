@@ -119,3 +119,72 @@ def test_a_question_that_mentions_review_is_not_a_review():
     run = {"title": "support: how do I review a change?", "status": None, "gate": None, "answer": True}
     assert dashboard.stage(run, 1000) == "answering"
     assert dashboard.is_review(dict(run, title="review of support: how"))
+
+
+def test_evidence_files_hold_each_tool_calls_input_and_result(tmp_path):
+    log = tmp_path / "run.jsonl"
+    entries = [
+        {"type": "tool_use", "part": {"type": "tool", "tool": "read",
+                                      "state": {"status": "completed", "input": {"filePath": "a.py"}, "output": "x"}}},
+        {"type": "tool_use", "part": {"type": "tool", "tool": "ado_get_log",
+                                      "state": {"status": "completed", "input": {"id": 1}, "output": "boom"}}},
+        {"type": "tool_use", "part": {"type": "tool", "tool": "ado_fail",
+                                      "state": {"status": "error", "input": {"id": 2}, "error": "nope"}}},
+    ]
+    log.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+    paths = ask.save_evidence(str(log), str(tmp_path), ["ado"])
+    assert paths == [".agentops/evidence/001-ado_get_log.md", ".agentops/evidence/002-ado_fail.md"]
+    got = (tmp_path / ".agentops" / "evidence" / "001-ado_get_log.md").read_text(encoding="utf-8")
+    assert '"id": 1' in got and "boom" in got
+    failed = (tmp_path / ".agentops" / "evidence" / "002-ado_fail.md").read_text(encoding="utf-8")
+    assert '"id": 2' in failed and "nope" in failed
+    assert ask.save_evidence(str(log), str(tmp_path), ["ado"]) == paths
+
+
+def test_a_huge_tool_output_is_cut_with_a_visible_marker(tmp_path):
+    log = tmp_path / "run.jsonl"
+    log.write_text(json.dumps({"type": "tool_use", "part": {"type": "tool", "tool": "ado_get_log",
+                          "state": {"status": "completed", "input": {"id": 1}, "output": "x" * 100_000}}}) + "\n",
+                   encoding="utf-8")
+    [path] = ask.save_evidence(str(log), str(tmp_path), ["ado"])
+    assert (tmp_path / path).read_text(encoding="utf-8").endswith("[cut: 100000 characters]")
+
+
+def investigation_with_ado(tmp_path, monkeypatch):
+    path = tmp_path / "c.yaml"
+    monkeypatch.setattr(config, "PATH", str(path))
+    path.write_text("mcp_servers:\n  ado:\n    type: local\n    command: [srv]\n    allow: [get_log]\n"
+                    "task_types:\n  investigation:\n    tools: [ado]\n", encoding="utf-8")
+    monkeypatch.setattr(ask, "HERE", str(tmp_path))
+    return config.load()
+
+
+def test_the_review_prompt_names_the_saved_evidence(tmp_path, monkeypatch):
+    cfg = investigation_with_ado(tmp_path, monkeypatch)
+    seen = []
+
+    def fake(folder, models, prompt, title, log_path, mcp=None, allowed=()):
+        seen.append(prompt)
+        if mcp:
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "tool_use", "part": {"type": "tool", "tool": "ado_get_log",
+                        "state": {"status": "completed", "input": {"id": 1}, "output": "boom"}}}) + "\n")
+        return "draft" if len(seen) == 1 else "VERDICT: OK"
+
+    monkeypatch.setattr(ask, "run_one", fake)
+    said, open_points = ask.answer(cfg, "investigation", "why?")
+    assert (said, open_points) == ("draft", "")
+    assert ".agentops/evidence/001-ado_get_log.md" in seen[1]
+
+
+def test_no_evidence_is_reported_when_no_call_succeeded(tmp_path, monkeypatch):
+    cfg = investigation_with_ado(tmp_path, monkeypatch)
+    seen = []
+
+    def fake(folder, models, prompt, title, log_path, mcp=None, allowed=()):
+        seen.append(prompt)
+        return "draft" if len(seen) == 1 else "VERDICT: OK"
+
+    monkeypatch.setattr(ask, "run_one", fake)
+    said, _ = ask.answer(cfg, "investigation", "why?")
+    assert said.startswith("No evidence was collected from ado.")
