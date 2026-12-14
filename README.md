@@ -143,8 +143,34 @@ python ask.py --type investigation --question-file q.md --project C:/path/to/rep
 A worker answers from a throwaway, read-only copy of the project (ignored files such as `.env` are left out) plus the
 type's skills and knowledge; the reviewer checks the answer and it is revised once if needed. In OpenCode the
 `agentops` agent picks development, support or investigation for you; `python setup_opencode.py --default` makes
-OpenCode start with it. Add your own types under `task_types` in the settings file. These tasks cannot run commands,
-browse or use MCP tools.
+OpenCode start with it. Add your own types under `task_types` in the settings file. These tasks cannot run commands
+or browse. The only outside tools they can use are the MCP tools you allow.
+
+### MCP tools for investigation
+
+Register a server in `~/.agentops/config.yaml`, say which of its tools are allowed, and name it on a task type:
+
+```yaml
+mcp_servers:
+  ado:                                  # letters, digits and hyphens
+    type: local
+    command: [your-ado-mcp-server]
+    environment: {TOKEN_NAME: <read-only token>}
+    allow: [list_runs, "get_*"]         # nothing is allowed unless listed
+
+task_types:
+  investigation:
+    tools: [ado]
+```
+
+`python mcp_tools.py list` starts each local server and saves its tool names; the dashboard shows them as allowed or
+blocked. Listing remote servers is not supported yet. Your main OpenCode chat has its own MCP settings.
+
+**Before you connect a server:**
+- Whatever a server returns, and anything you put in these settings, may reach the AI provider. Tool results are also
+  kept in `logs/`.
+- AgentOps does not redact. Removing secrets and private data from results is the job of each MCP server.
+- Give the server a login that can only read. The `allow` list is a second lock, not the only one.
 
 ## Learning from sessions
 
