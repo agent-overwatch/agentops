@@ -14,7 +14,7 @@ flowchart TD
     F --> W["New worktree<br/>branch factory/&lt;name&gt; from the base branch"]
     W --> C1["Worker codes<br/>run_worker.py: cheap model via OpenCode,<br/>fallback chain from models.json"]
     C1 -- failed --> C2["Worker retries once<br/>with the failure as notes"]
-    C2 -- failed --> B(["BLOCKED<br/>report in logs/loop-*.md"])
+    C2 -- failed --> B(["BLOCKED at worker, review, gate, finish or verdict<br/>report in logs/loop-*.md"])
     C1 -- ok --> R
     C2 -- ok --> R["Intermediate review<br/>review.py: cheap model reads the diff"]
     R -- findings --> FX["One fix round<br/>worker gets the findings as notes"]
@@ -27,6 +27,9 @@ flowchart TD
     FN -- ok --> V["Final review<br/>Claude (or OpenCode) reads task + diff,<br/>must answer VERDICT: PASS"]
     V -- not PASS --> B
     V -- PASS --> RD(["READY<br/>branch marked ready"])
+    B --> U["Frontier model diagnoses<br/>(max 2, sonnet via roles.final)"]
+    U -- "retry with notes" --> C1
+    U -- give up --> NY(["NEEDS YOU<br/>reason: needs you: ...<br/>QUESTION in the loop report"])
     RD --> PR{"pull_requests setting"}
     PR -- ask --> P1["You run open_pr.py"]
     PR -- auto --> P2["Branch pushed, PR opened"]
@@ -43,6 +46,9 @@ What each step guards against:
 | Gate | code, no model | files outside `allowed`, credentials, a worker sneaking in a commit |
 | Finish | code | checks that fail on the final state |
 | Final review | Claude (Opus by default) | a change that does not do what the task says |
+
+Every model call is recorded with its role and its tokens in `logs/usage.jsonl`; the dashboard's Usage panel and
+`python usage.py` total them per role and model, with what was paid and the list-price estimate.
 
 Every step writes to `logs/`; the dashboard (`python dashboard.py`, http://127.0.0.1:8777) reads those files.
 

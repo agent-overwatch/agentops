@@ -6,6 +6,10 @@ import os
 import subprocess
 import sys
 import threading
+import time
+
+import pytest
+import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import dashboard  # noqa: E402
@@ -314,12 +318,44 @@ def test_taskfiles_lists_only_files_with_a_status_and_drops_foreign_results(tmp_
     (folder / "c.md").write_text(f"---\ntitle: C\nstatus: blocked\nreason: boom\nresult: {outside}\n---\nbody\n",
                                  encoding="utf-8")
     (folder / "d.md").write_text(f"---\ntitle: D\nstatus: done\nresult: {inside}\n---\nbody\n", encoding="utf-8")
-    monkeypatch.setattr(dashboard.config, "load", lambda: {"repos": {"r": str(repo)}})
+    monkeypatch.setattr(dashboard.config, "load", lambda: {"repos": {"r": {"path": str(repo), "tasks": str(repo / "tasks")}}})
     files = {t["name"]: t for t in dashboard.state(24)["taskfiles"]}
     assert list(files) == ["agentops/a", "agentops/c", "agentops/d"]
     assert files["agentops/a"]["from"] == "s1"
     assert files["agentops/c"]["reason"] == "boom" and files["agentops/c"]["result"] == ""
     assert files["agentops/d"]["result"] == str(inside)
+
+
+def test_taskfiles_names_a_file_relative_to_a_tasks_folder_outside_the_repository(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    monkeypatch.setattr(claude_code, "CLAUDE", str(tmp_path / "claude"))
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    outside = tmp_path / "tasks" / "r"
+    outside.mkdir(parents=True)
+    (outside / "a.md").write_text("---\ntitle: A\nstatus: todo\n---\nbody\n", encoding="utf-8")
+    monkeypatch.setattr(dashboard.config, "load", lambda: {"repos": {"r": {"path": str(repo), "tasks": str(outside)}}})
+    assert [(t["repo"], t["name"]) for t in dashboard.state(24)["taskfiles"]] == [("r", "a")]
+
+
+@pytest.mark.parametrize("error", [ValueError("config.yaml: repos"),
+                                   AttributeError("'int' object has no attribute 'get'"),
+                                   yaml.YAMLError("config.yaml: bad yaml")])
+def test_a_bad_settings_file_still_gives_a_200_with_the_message(tmp_path, monkeypatch, error):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    monkeypatch.setattr(claude_code, "CLAUDE", str(tmp_path / "claude"))
+    monkeypatch.setattr(dashboard.config, "load", lambda: (_ for _ in ()).throw(error))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
+    monkeypatch.setattr(dashboard, "PORT", server.server_port)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        c.request("GET", "/api/state")
+        res = c.getresponse()
+        body = json.loads(res.read())
+    finally:
+        server.shutdown()
+    assert res.status == 200 and body["settings_error"] == str(error) and body["taskfiles"] == []
 
 
 def test_parallel_workers_become_lanes():
@@ -445,3 +481,159 @@ def test_answer_to_a_tracked_task_goes_to_the_watcher(tmp_path, monkeypatch):
     head = dashboard.load_task(str(task))
     assert head["status"] == "todo" and head["reason"] == ""
     assert head["resume"] == os.path.join(str(tmp_path), "logs", f"answer-{rid}.md")
+
+
+def kind_of(tmp_path, name, *start, **fields):
+    log = str(tmp_path / (name + ".jsonl"))
+    write(log, {"type": "agentops_start", "model": "p/m", "at": "2026-01-01T00:00:00", **fields})
+    return dashboard.parse(log)["kind"]
+
+
+def test_run_kind_is_recorded_or_inferred(tmp_path):
+    assert kind_of(tmp_path, "a-20260101-000000", kind="investigation", title="t", answer=True) == "investigation"
+    assert kind_of(tmp_path, "b-20260101-000000", kind="Development", title="t") == "development"
+    assert kind_of(tmp_path, "c-20260101-000000", kind="learning", title="learn: x", answer=True) == "learning"
+    # older logs: ask.py titles carry the task type, run_worker.py logs carry the task file
+    assert kind_of(tmp_path, "d-20260101-000000", title="support: how do I", answer=True) == "support"
+    assert kind_of(tmp_path, "e-20260101-000000", title="review of investigation: why", answer=True) == "investigation"
+    assert kind_of(tmp_path, "f-20260101-000000", title="Fix it", task="t.md", tier="cheap") == "development"
+    assert kind_of(tmp_path, "learn-20260101-000000", title="x", answer=True) == "unknown"   # a title without a type
+    assert kind_of(tmp_path, "learn-20260101-000001", title="x") == "learning"
+    # no type, nothing to infer it from
+    assert kind_of(tmp_path, "g-20260101-000000", title="something") == "unknown"
+    assert kind_of(tmp_path, "h-20260101-000000", title="a long answer without a type name", answer=True) == "unknown"
+
+
+def test_state_lists_the_kinds_of_a_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    write(str(tmp_path / "logs" / "w-20260101-000000.jsonl"),
+          {"type": "agentops_start", "model": "p/m", "at": "2026-01-01T00:00:00", "title": "T", "task": "t.md",
+           "kind": "development", "session": "s1"})
+    write(str(tmp_path / "logs" / "support-20260101-000000.jsonl"),
+          {"type": "agentops_start", "model": "p/m", "at": "2026-01-01T00:01:00", "title": "support: q",
+           "answer": True, "session": "s1"})
+    monkeypatch.setattr(dashboard.claude_code, "sessions", lambda *a: {})
+    monkeypatch.setattr(dashboard.opencode, "sessions", lambda *a: {})
+    for name in os.listdir(tmp_path / "logs"):
+        os.utime(tmp_path / "logs" / name)
+    task = dashboard.read_state(10 ** 6)["tasks"][0]
+    assert task["kinds"] == ["development", "support"]
+    assert {a["kind"] for a in task["agents"]} == {"development", "support"}
+
+
+def test_page_escapes_the_kind_it_shows():
+    assert "esc(kind in KINDS ? kind : 'other')" in dashboard.PAGE and "esc(KINDS[kind] ||" in dashboard.PAGE
+
+
+def test_stop_kills_a_learner_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    fake = tmp_path / "learn.py"
+    fake.write_text("import time\ntime.sleep(60)\n")
+    learner = subprocess.Popen([sys.executable, str(fake)])
+    try:
+        write(str(tmp_path / "logs" / "learn-20260101-000000.jsonl"),
+              start_event(tmp_path, pid=learner.pid, answer=True, kind="learning"))
+        assert dashboard.act("stop", "learn-20260101-000000") == (True, "stopped")
+        learner.wait(timeout=15)
+    finally:
+        learner.kill()
+
+
+def test_page_names_both_filters_when_both_are_on():
+    assert "const only = [filter, kindFilter && (KINDS[kindFilter] || kindFilter)]" in dashboard.PAGE
+
+
+def task_repo(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.setattr(dashboard.config, "load", lambda: {"repos": {"r": {"path": str(repo), "tasks": str(repo / "tasks")}}})
+    return repo
+
+
+def test_retry_and_cancel_change_the_task_file(tmp_path, monkeypatch):
+    repo = task_repo(tmp_path, monkeypatch)
+    folder = repo / "tasks"
+    folder.mkdir()
+    (folder / "blocked.md").write_text("---\ntitle: B\nstatus: blocked\nreason: boom\n---\nbody\n", encoding="utf-8")
+    (folder / "todo.md").write_text("---\ntitle: T\nstatus: todo\n---\nbody\n", encoding="utf-8")
+    (folder / "done.md").write_text("---\ntitle: D\nstatus: done\n---\nbody\n", encoding="utf-8")
+    assert dashboard.act("retry", "r/nope")[0] is False and dashboard.act("retry", "blocked")[0] is False
+    assert dashboard.act("cancel", "r/nope")[0] is False
+    ok, message = dashboard.act("retry", "r/blocked")
+    assert ok and message.startswith("queued")
+    head = dashboard.load_task(str(folder / "blocked.md"))
+    assert head["status"] == "todo" and head["reason"] == ""
+    assert dashboard.act("retry", "r/todo")[0] is False              # wrong state
+    assert dashboard.act("cancel", "r/done")[0] is False
+    assert dashboard.act("cancel", "r/todo") == (True, "cancelled")
+    assert dashboard.load_task(str(folder / "todo.md"))["status"] == "cancelled"
+    assert dashboard.act("cancel", "r/todo")[0] is False
+    assert dashboard.act("retry", "r/todo")[0] is True              # a cancelled task can be retried
+    assert dashboard.load_task(str(folder / "todo.md"))["status"] == "todo"
+
+
+def test_new_task_writes_a_todo_file_and_refuses_bad_input(tmp_path, monkeypatch):
+    repo = task_repo(tmp_path, monkeypatch)         # no tasks folder yet: it must be made
+    fields = dict(repo="r", name="new-one", title="New one", allowed="dashboard.py",
+                  checks="python -m pytest -q tests | python -m ruff check .", tier="cheap", body="Do it.")
+    ok, message = dashboard.act("new_task", "", **fields)
+    assert ok and message.startswith("created")
+    head = dashboard.load_task(str(repo / "tasks" / "new-one.md"))
+    assert (head["title"], head["allowed"], head["tier"], head["status"], head["from"]) == \
+        ("New one", ["dashboard.py"], "cheap", "todo", "dashboard")
+    assert head["checks"] == ["python -m pytest -q tests", "python -m ruff check ."]
+    assert head["body"] == "Do it."
+    assert dashboard.act("new_task", "", **fields)[0] is False               # existing file
+    for name in ("../escape", "a/b", "a b", ""):
+        assert dashboard.act("new_task", "", **dict(fields, name=name))[0] is False
+    assert dashboard.act("new_task", "", **dict(fields, name="x", repo="other"))[0] is False
+    assert dashboard.act("new_task", "", **dict(fields, name="x", allowed=" "))[0] is False       # could never pass the gate
+    assert dashboard.act("new_task", "", **dict(fields, name="x", title="Fix the --- line"))[0] is False
+    assert not (tmp_path / "escape.md").exists() and not (repo / "tasks" / "x.md").exists()
+
+
+def test_open_pr_needs_a_ready_marker(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    (tmp_path / "wt").mkdir()
+    write(str(tmp_path / "logs" / "run.jsonl"), start_event(tmp_path / "wt"),
+          {"type": "agentops_end", "status": "done"}, {"type": "agentops_gate", "ok": True})
+    marker = tmp_path / "ready.json"
+    monkeypatch.setattr(dashboard.open_pr, "_marker", lambda worktree: str(marker))
+    opened = []
+    monkeypatch.setattr(dashboard.open_pr, "open_pr",
+                        lambda worktree: opened.append(worktree) or "https://example.com/pr/1")
+    assert dashboard.act("open_pr", "run") == (False, "this run was not marked ready") and opened == []
+    assert dashboard.act("open_pr", "nope")[0] is False
+    marker.write_text("{}", encoding="utf-8")
+    assert dashboard.act("open_pr", "run") == (True, "https://example.com/pr/1")
+    assert opened == [str(tmp_path / "wt")]
+
+
+def test_fix_notes_start_a_worker(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    (tmp_path / "wt").mkdir()
+    (tmp_path / "logs").mkdir()
+    task = tmp_path / "t.md"
+    task.write_text("---\ntitle: T\n---\nbody\n", encoding="utf-8")
+    write(str(tmp_path / "logs" / "bad.jsonl"), start_event(tmp_path / "wt", task=str(task)),
+          {"type": "agentops_end", "status": "done"}, {"type": "agentops_gate", "ok": False})
+    write(str(tmp_path / "logs" / "ok.jsonl"), start_event(tmp_path / "wt", task=str(task)),
+          {"type": "agentops_end", "status": "done"}, {"type": "agentops_gate", "ok": True})
+    write(str(tmp_path / "logs" / "old.jsonl"), start_event(tmp_path / "wt", task=str(task)),
+          {"type": "agentops_end", "status": "done"})
+    old = str(tmp_path / "logs" / "old.jsonl")
+    os.utime(old, (time.time() - 120, time.time() - 120))      # a finished run with no gate reads as done
+    started = []
+    monkeypatch.setattr(dashboard.subprocess, "Popen", lambda cmd, **kw: started.append((cmd, kw["env"])))
+    assert dashboard.act("fix", "missing", notes="x")[0] is False
+    assert dashboard.act("fix", "ok", notes="x")[0] is False                 # passed: wrong state
+    assert dashboard.act("fix", "bad", notes="  ")[0] is False
+    assert dashboard.act("fix", "bad", notes="x" * 8001)[0] is False and started == []
+    assert dashboard.act("fix", "bad", notes="Fix the off-by-one") == (True, "started")
+    cmd, env = started[0]
+    assert cmd[2:8] == ["--worktree", str(tmp_path / "wt"), "--task", str(task), "--tier", "cheap"]
+    assert cmd[8] == "--notes" and cmd[9].startswith(str(tmp_path / "logs" / "notes-bad-"))
+    assert open(cmd[9], encoding="utf-8").read().strip() == "Fix the off-by-one"
+    assert env["AGENTOPS_SESSION_ID"] == ""
+    assert dashboard.act("fix", "old", notes="again") == (True, "started")   # done can take notes too
+    assert len(started) == 2

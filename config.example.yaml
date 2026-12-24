@@ -29,6 +29,9 @@ roles:
 
 pull_requests: ask              # "auto": push and open one when checks, gate and final review have all passed
 
+# unblock_attempts: 2           # when the loop blocks a task, a frontier model diagnoses it and retries with notes; 0-3, 0 is off
+# unblock_model: sonnet         # model for that diagnosis; defaults to sonnet on Claude Code, roles.final's model on OpenCode
+
 # azure_devops:
 #   token: ""                    # personal access token, scope Code: read and write. Leave out to use `az login`.
 
@@ -42,6 +45,12 @@ pull_requests: ask              # "auto": push and open one when checks, gate an
 #     environment:
 #       ADO_TOKEN: <read-only token>   # a token that can only read; never commit your own copy
 #     allow: [list_runs, 'get_*']             # tool names this server may expose; * is a wildcard, not * alone
+
+# repos:                         # watched for task files by `python loop.py --watch`
+#   agentops: C:/agentops        # short form: tasks in C:/agentops/tasks
+#   shop:
+#     path: C:/shop
+#     tasks: C:/agentops/tasks-shop   # long form: anywhere, but not inside another entry's tasks folder
 
 # roles.learner (under roles above): models: [...]   # for python learn.py. It is sent what your sessions said.
 

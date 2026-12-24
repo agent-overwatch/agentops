@@ -26,3 +26,9 @@ pull_requests: ask              # "auto": push and open one when checks, gate an
 
 # knowledge_bases:              # names that roles and tasks can use
 #   billing: C:/docs/billing/index.md
+
+# repos:                        # watched for task files by `python loop.py --watch`
+#   agentops: C:/agentops       # short form: tasks in C:/agentops/tasks
+#   shop:
+#     path: C:/shop
+#     tasks: C:/agentops/tasks-shop   # long form: anywhere, but not inside another entry's tasks folder

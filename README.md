@@ -47,9 +47,11 @@ checked-out branch is used unless `--base` names one. It prints `ready` (exit 0)
 of its report in `logs/loop-<task>-<time>.md`. Nothing is pushed, merged or changed on `main`.
 
 ## Hand off work
-List the repository that holds the task files under `repos:` in `~/.agentops/config.yaml` (`name: C:/path/to/repo`),
-write the task file in its `tasks/` folder with `status: todo` (and `from: <your session id>` if you want its runs
-filed under that session), then run:
+List the repository that holds the task files under `repos:` in `~/.agentops/config.yaml` and write the task file in
+its tasks folder, `<repo>/tasks` unless the entry sets `tasks:`. The short form is `name: C:/path/to/repo`; the long
+form is `name: {path: C:/path/to/repo, tasks: C:/path/to/shop-tasks}` (keep each tasks folder apart: one inside another
+would start the same file twice). Put `status: todo` (and
+`from: <your session id>` if you want its runs filed under that session), then run:
 
 ```
 python loop.py --watch [--every 30] [--max 2]
@@ -64,6 +66,15 @@ running, todo, blocked and today's done files.
 The final reviewer puts decisions it needs from you (design, scope) on `QUESTION:` lines. To go on after a block:
 `python loop.py --repo ... --task ... --resume --notes answer.md` reuses the task's worktree and branch and gives the
 worker your notes first; the rest of the loop runs as usual. The dashboard does this for you (below).
+
+When the loop itself blocks a task at the worker, review, gate, finish or verdict step, the frontier model
+(through the `roles.final` harness, `sonnet` by default) reads the task, report, worker result, review findings and
+the worktree's changes (new files included) and decides whether better notes can fix it. If so it retries the task
+with those notes (`loop.py --resume --notes`) in the same worktree, at most twice; each attempt's sources and answer
+are written to `logs/unblock-<task>-<n>.md`. If notes cannot fix it, or the attempts are used up, the task stays
+blocked with `reason: needs you: ...` and a `QUESTION:` line in its report. Set
+`unblock_attempts:` (0 to 3, default 2; 0 turns it off) and optionally `unblock_model:` in `~/.agentops/config.yaml`;
+interrupted or stopped tasks, missing `after` files, bad bases and failed fetches are never sent for diagnosis.
 
 ## Run a task
 ```
@@ -90,6 +101,14 @@ line; read the file it names only when you need details (keeps an orchestrating 
 4. After 2 worker rounds, fix what is left yourself.
 5. Read the final diff. Auth, money, user data, security or deploy changes deserve a deeper review.
 
+## Usage and list prices
+Every model call is recorded in `logs/usage.jsonl` with its role (`coder`, `reviewer`, `final`, `investigation`,
+`learner`; planner sessions are read from their transcripts), its model and its input, output and cache tokens. The
+dashboard's Usage panel and `python usage.py --days 7 [--by role|model|session]` show what each role and model used,
+what was actually paid and the list-price estimate. Prices are USD per 1M tokens: Claude models in `prices.json`
+(with their `cache_read` and `cache_write` prices), OpenRouter models in `models.json` under `prices`. Nothing fetches
+prices, so update those files by hand when a price changes; a model with no entry shows "no price", never a guess.
+
 ## Task file
 ```
 ---
@@ -105,7 +124,7 @@ Instructions, interfaces, acceptance tests...
 
 ## More
 
-- [The dashboard](docs/dashboard.md): live view, answering blocked tasks, costs
+- [The dashboard](docs/dashboard.md): live view, answering blocked tasks, usage
 - [Configuration, safety and extras](docs/configuration.md): models, skills, knowledge, pull requests, task types
 - [How it works](docs/how-it-works.md): pictures of the loop and of one session running several tasks
 

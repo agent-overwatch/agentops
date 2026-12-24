@@ -69,6 +69,34 @@ def mcp_for(cfg, kind):
     return servers, allowed
 
 
+def _repos(user):
+    """name -> {"path", "tasks"} with absolute paths; <path>/tasks unless the entry sets tasks."""
+    if not user:
+        return {}
+    if not isinstance(user, dict):
+        raise ValueError(f"{PATH}: repos must be names, each with a path or a path and a tasks folder")
+    out = {}
+    for name, value in user.items():
+        if not isinstance(name, str):
+            raise ValueError(f"{PATH}: repos names must be strings")
+        if isinstance(value, str):
+            value = {"path": value}
+        if (not isinstance(value, dict) or not isinstance(value.get("path"), str)
+                or not set(value) <= {"path", "tasks"} or not isinstance(value.get("tasks", ""), str)):
+            raise ValueError(f"{PATH}: repos.{name}: use a path, or path and tasks")
+        path = os.path.abspath(value["path"])
+        tasks = os.path.abspath(value.get("tasks") or os.path.join(path, "tasks"))
+        out[name] = {"path": path, "tasks": tasks}
+    seen = {}
+    for name, entry in out.items():
+        folder = os.path.normcase(entry["tasks"])
+        for other, taken in seen.items():
+            if folder == taken or folder.startswith(taken + os.sep) or taken.startswith(folder + os.sep):
+                raise ValueError(f"{PATH}: repos.{name} and repos.{other} share a tasks folder")
+        seen[name] = folder
+    return out
+
+
 def _task_types(user, cfg):
     types = {name: {"description": d, "instructions": i} for name, (d, i) in TASK_TYPES.items()}
     for name, value in (user or {}).items():
@@ -89,12 +117,25 @@ def _task_types(user, cfg):
     return types
 
 
+def _unblock(user, cfg):
+    attempts = user.get("unblock_attempts", 2)
+    if isinstance(attempts, bool) or not isinstance(attempts, int) or not 0 <= attempts <= 3:
+        raise ValueError(f"{PATH}: unblock_attempts must be a whole number from 0 to 3")
+    cfg["unblock_attempts"] = attempts
+    default = "sonnet" if cfg["final"]["harness"] == "claude-code" else cfg["final"]["model"]
+    model = user.get("unblock_model", default)
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError(f"{PATH}: unblock_model must be a non-empty string")
+    cfg["unblock_model"] = model.strip()
+
+
 def load():
     with open(os.path.join(HERE, "models.json"), encoding="utf-8") as f:
         cfg = json.load(f)
     cfg.update(final={"harness": "claude-code", "model": "opus"}, budget=2.50, pull_requests="ask", azure_token="", learner="", knowledge_bases={}, repos={}, extras={r: _extras(r, {}) for r in HARNESSES})
     if not os.path.isfile(PATH):
         cfg["mcp_servers"] = _mcp_servers(None)
+        _unblock({}, cfg)
         cfg["task_types"] = _task_types({}, cfg)
         return cfg
     import yaml                          # only needed once there is a settings file
@@ -119,6 +160,7 @@ def load():
         if harness == "opencode" and "models" not in final:
             raise ValueError(f"{PATH}: roles.final needs models when its harness is opencode")
         cfg["final"] = {"harness": harness, "model": _models("roles.final.models", final.get("models", ["opus"]))[0]}
+    _unblock(user, cfg)
     learner = roles.get("learner") or {}
     if learner:
         if learner.get("harness", "opencode") != "opencode":
@@ -130,10 +172,7 @@ def load():
         raise ValueError(f"{PATH}: knowledge_bases must be names, each with the path to its index file")
     cfg["knowledge_bases"] = bases
     cfg["mcp_servers"] = _mcp_servers(user.get("mcp_servers"))
-    repos = user.get("repos") or {}
-    if not isinstance(repos, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in repos.items()):
-        raise ValueError(f"{PATH}: repos must be names, each with the path to its repository")
-    cfg["repos"] = repos
+    cfg["repos"] = _repos(user.get("repos"))
     cfg["task_types"] = _task_types(user.get("task_types"), cfg)
     cfg["pull_requests"] = user.get("pull_requests", "ask")
     if cfg["pull_requests"] not in ("ask", "auto"):

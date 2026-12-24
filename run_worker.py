@@ -27,6 +27,7 @@ import time
 import config
 import extras
 import gate
+import usage
 from taskfile import load_task, session_id
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -89,7 +90,8 @@ def run_model(model, worktree, prompt, log_path, timeout, stall, meta):
            "--file", prompt_file, "--", message]
     env = gate.safe_env()
     env.update({k: v for k, v in os.environ.items() if k.startswith("OPENROUTER_")})
-    stats = {"cost": 0.0, "input": 0, "output": 0, "steps": 0, "tools": 0, "text": "", "errors": []}
+    stats = {"cost": 0.0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "steps": 0, "tools": 0,
+             "text": "", "errors": []}
     last_progress = [time.time()]
     t0 = time.time()
     with open(log_path, "a", encoding="utf-8") as log:
@@ -123,6 +125,8 @@ def run_model(model, worktree, prompt, log_path, timeout, stall, meta):
                     tk = part.get("tokens") or {}
                     stats["input"] += tk.get("input") or 0
                     stats["output"] += tk.get("output") or 0
+                    stats["cache_read"] += (tk.get("cache") or {}).get("read") or 0
+                    stats["cache_write"] += (tk.get("cache") or {}).get("write") or 0
                 elif kind == "tool":
                     stats["tools"] += 1
                 elif kind == "text":
@@ -149,6 +153,14 @@ def run_model(model, worktree, prompt, log_path, timeout, stall, meta):
         stats["seconds"] = round(time.time() - t0)
         log.write(json.dumps({"type": "agentops_end", "model": model, "status": status, **{k: v for k, v in stats.items() if k != "text"}}) + "\n")
     return status, stats
+
+
+def record_usage(role, model, stats, task_path, log_path):
+    """One usage record per model tried, from the totals just summed; OpenRouter's own cost is what was paid."""
+    usage.record(role, model, "opencode", input=stats["input"], output=stats["output"],
+                 cache_read=stats["cache_read"], cache_write=stats["cache_write"],
+                 reported_cost=stats["cost"] if model.startswith("openrouter/") else None,
+                 task=os.path.abspath(task_path), run=log_path)
 
 
 def quiet_line(status, gate_ok, cost, result_path):
@@ -211,7 +223,8 @@ def main():
     for model in MODELS["tiers"][tier]:
         say(f"worker: {model} ...", flush=True)
         status, st = run_model(model, worktree, prompt, log_path, a.timeout, a.stall,
-                               {"title": task["title"], "worktree": worktree, "revision": bool(a.notes),
+                               {"kind": "development", "title": task["title"], "worktree": worktree,
+                                "revision": bool(a.notes),
                                 # what dashboard.py needs to stop or re-run this run
                                 "pid": os.getpid(), "task": os.path.abspath(a.task), "tier": tier,
                                 "notes": a.notes and os.path.abspath(a.notes), "ponytail": not a.no_ponytail,
@@ -219,6 +232,7 @@ def main():
                                 "given": extras.given(extra) + ["lessons"] * os.path.isfile(extras.lessons_path(worktree)),
                                 "skills": extra["skills"] + ([] if a.no_ponytail else ["ponytail"])})
         total += st["cost"]
+        record_usage(role, model, st, a.task, log_path)
         say(f"worker: {model} -> {status} in {st['seconds']}s, {st['steps']} steps, {st['tools']} tool calls, "
             f"{st['input']:,} in / {st['output']:,} out tokens, ${st['cost']:.4f}", flush=True)
         runs.append(f"{model}: {status}, {st['seconds']}s, {st['tools']} tool calls, ${st['cost']:.4f}")

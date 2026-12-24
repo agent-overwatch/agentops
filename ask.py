@@ -107,16 +107,18 @@ def save_evidence(log_path, folder, servers):
     return paths
 
 
-def run_one(folder, models, prompt, title, log_path, mcp=None, allowed=()):
+def run_one(folder, models, prompt, title, log_path, mcp=None, allowed=(), kind=None):
     """Asks the first model that answers, and records the run for the dashboard."""
     error = None
     for model in models:
         started = time.time()
         meta = {"type": "agentops_start", "model": model, "at": dt.datetime.now().isoformat(), "title": title,
-                "worktree": folder, "pid": os.getpid(), "session": session_id(), "answer": True}
+                "worktree": folder, "pid": os.getpid(), "session": session_id(), "answer": True, "kind": kind}
         with open(log_path, "a", encoding="utf-8") as log:
             log.write(json.dumps(meta) + "\n")
         status = "error"
+        previous = loop.USAGE_ROLE
+        loop.USAGE_ROLE = kind or "investigation"
         try:
             if mcp:      # keywords only when there are tools, so old callers and fakes keep working
                 said = loop.opencode_verdict(folder, model, prompt, log_path, mcp=mcp, allowed=allowed)
@@ -128,6 +130,7 @@ def run_one(folder, models, prompt, title, log_path, mcp=None, allowed=()):
             error = exc
             print(f"ask: {model} failed: {exc}", file=sys.stderr)
         finally:
+            loop.USAGE_ROLE = previous
             with open(log_path, "a", encoding="utf-8") as log:
                 log.write("\n" + json.dumps({"type": "agentops_end", "status": status,
                                              "seconds": round(time.time() - started)}) + "\n")
@@ -180,16 +183,16 @@ def answer(cfg, kind, question, project=None):
         def reported(draft, ok):
             return draft if ok else f"No evidence was collected from {', '.join(servers)}. {draft}"
 
-        draft = run_one(folder, task["models"], prompt, f"{kind}: {short}", log(kind), mcp, allowed)
+        draft = run_one(folder, task["models"], prompt, f"{kind}: {short}", log(kind), mcp, allowed, kind)
         note, ok = saved()
         check = lambda text: run_one(folder, cfg["tiers"]["review"], CHECK.format(question=question, answer=text)
-                                     + context + note, f"review of {kind}: {short}", log(f"review-{kind}"))
+                                     + context + note, f"review of {kind}: {short}", log(f"review-{kind}"), kind=kind)
         verdict = check(draft)
         if verdict.lstrip().upper().startswith("VERDICT: OK"):
             return reported(draft, ok), ""
         draft = run_one(folder, task["models"], f"{prompt}{note}\n\n# Your earlier draft\n{draft}\n\n# A reviewer found "
                         f"these problems. Fix the real ones and answer the task again.\n{verdict}", f"{kind}: {short}",
-                        log(kind), mcp, allowed)
+                        log(kind), mcp, allowed, kind)
         note, ok = saved()
         verdict = check(draft)
         return reported(draft, ok), "" if verdict.lstrip().upper().startswith("VERDICT: OK") else verdict

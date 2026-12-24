@@ -1,12 +1,15 @@
 """run_loop: fetch, worktree, worker, one review fix round, finish, verdict, report."""
+import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import config  # noqa: E402
 import finish  # noqa: E402
 import loop  # noqa: E402
 import taskfile  # noqa: E402
@@ -295,6 +298,18 @@ def test_resume_refuses_without_a_worktree(env):
     assert rec["worker"] == []
 
 
+def test_resume_refuses_without_the_worktree_when_the_branch_exists(env):
+    git(env["repo"], "branch", f"factory/{SLUG}")
+    rec = calls()
+    answer = Path(env["tmp"]) / "answer.md"
+    answer.write_text("x", encoding="utf-8")
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker_ok(rec),
+                                    review_text(rec, "NO FINDINGS"), verdict_text(rec, "VERDICT: PASS"),
+                                    resume_notes=str(answer))
+    assert status == "blocked" and "nothing to resume" in message
+    assert rec["worker"] == []
+
+
 def test_resume_still_catches_a_commit_made_during_the_run(env):
     rec = calls()
     loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker_ok(rec),
@@ -488,6 +503,10 @@ def put(repo, name, text):
     return path
 
 
+def entry(repo, tasks=None):
+    return {"path": str(repo), "tasks": str(tasks or repo / "tasks")}
+
+
 def spawner(started):
     def spawn(cmd, env):
         started.append((cmd, env))
@@ -506,7 +525,7 @@ def test_watcher_starts_only_todo_files(tmp_path, monkeypatch):
     for status in ("done", "blocked", "cancelled"):
         put(repo, f"{status}.md", f"---\ntitle: X\nstatus: {status}\n---\nbody\n")
     started = []
-    children = loop.watch_once({"r": str(repo)}, {}, 2, spawner(started))
+    children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
     assert started == [] and children == {}
 
 
@@ -516,11 +535,11 @@ def test_after_waits_until_the_other_file_is_done(tmp_path, monkeypatch):
     put(repo, "a.md", "---\ntitle: A\nstatus: todo\n---\nbody\n")
     put(repo, "b.md", "---\ntitle: B\nstatus: todo\nafter: a\n---\nbody\n")
     started = []
-    children = loop.watch_once({"r": str(repo)}, {}, 2, spawner(started))
+    children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
     assert started_tasks(started) == ["a.md"]
     assert taskfile.load_task(str(repo / "tasks" / "b.md"))["status"] == "todo"
     taskfile.set_status(str(repo / "tasks" / "a.md"), "done")
-    loop.watch_once({"r": str(repo)}, children, 2, spawner(started))
+    loop.watch_once({"r": entry(repo)}, children, 2, spawner(started))
     assert started_tasks(started) == ["a.md", "b.md"]
 
 
@@ -529,7 +548,7 @@ def test_missing_after_file_blocks_without_running(tmp_path, monkeypatch):
     repo = watch_repo(tmp_path)
     path = put(repo, "b.md", "---\ntitle: B\nstatus: todo\nafter: a\n---\nbody\n")
     started = []
-    loop.watch_once({"r": str(repo)}, {}, 2, spawner(started))
+    loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
     assert started == []
     task = taskfile.load_task(str(path))
     assert task["status"] == "blocked" and "a" in task["reason"]
@@ -541,7 +560,7 @@ def test_max_running_is_respected(tmp_path, monkeypatch):
     for name in "abc":
         put(repo, f"{name}.md", f"---\ntitle: {name}\nstatus: todo\n---\nbody\n")
     started = []
-    loop.watch_once({"r": str(repo)}, {}, 1, spawner(started))
+    loop.watch_once({"r": entry(repo)}, {}, 1, spawner(started))
     assert started_tasks(started) == ["a.md"]
 
 
@@ -552,25 +571,63 @@ def test_files_are_found_in_each_repository_and_the_loop_gets_that_repository(tm
     put(one, "one.md", "---\ntitle: One\nstatus: todo\n---\nbody\n")
     put(two, "two.md", "---\ntitle: Two\nstatus: todo\n---\nbody\n")
     started = []
-    loop.watch_once({"one": str(one), "two": str(two)}, {}, 2, spawner(started))
+    loop.watch_once({"one": entry(one), "two": entry(two)}, {}, 2, spawner(started))
     got = {(cmd[cmd.index("--repo") + 1], cmd[cmd.index("--task") + 1]) for cmd, _ in started}
     assert got == {(str(one), str(one / "tasks" / "one.md")), (str(two), str(two / "tasks" / "two.md"))}
 
 
 def test_watcher_skips_a_path_that_is_not_a_git_repository(tmp_path, capsys):
-    assert loop.watcher_repos({"repos": {"no": str(tmp_path)}}) == {}
+    assert loop.watcher_repos({"repos": {"no": entry(tmp_path)}}) == {}
     assert "not a git repository" in capsys.readouterr().err
+
+
+def test_watcher_keeps_an_entry_whose_tasks_folder_is_missing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(loop, "LOGS", str(tmp_path / "logs"))
+    repo = watch_repo(tmp_path)
+    gone = tmp_path / "gone"
+    repos = loop.watcher_repos({"repos": {"r": entry(repo, gone)}})
+    assert repos == {"r": {"path": str(repo), "tasks": str(gone)}}      # kept, so files written later are seen
+    assert "tasks folder not found" in capsys.readouterr().err
+    gone.mkdir()
+    (gone / "a.md").write_text("---\ntitle: A\nstatus: todo\n---\nbody\n", encoding="utf-8")
+    started = []
+    loop.watch_once(repos, {}, 2, spawner(started))
+    assert started_tasks(started) == ["a.md"]
+
+
+def test_a_tasks_folder_outside_the_repository_is_scanned_and_the_loop_gets_the_repository(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop, "LOGS", str(tmp_path / "logs"))
+    repo = watch_repo(tmp_path)
+    outside = tmp_path / "tasks" / "r"
+    outside.mkdir(parents=True)
+    task = outside / "a.md"
+    task.write_text("---\ntitle: A\nstatus: todo\n---\nbody\n", encoding="utf-8")
+    started = []
+    loop.watch_once({"r": entry(repo, outside)}, {}, 2, spawner(started))
+    assert [(cmd[cmd.index("--repo") + 1], cmd[cmd.index("--task") + 1]) for cmd, _ in started] == \
+           [(str(repo), str(task))]
+
+
+def test_a_file_in_the_repository_tasks_folder_is_not_started_when_another_tasks_folder_is_set(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop, "LOGS", str(tmp_path / "logs"))
+    repo = watch_repo(tmp_path)
+    put(repo, "a.md", "---\ntitle: A\nstatus: todo\n---\nbody\n")
+    outside = tmp_path / "tasks" / "r"
+    outside.mkdir(parents=True)
+    started = []
+    loop.watch_once({"r": entry(repo, outside)}, {}, 2, spawner(started))
+    assert started == []
 
 
 def test_exit_zero_marks_done_and_records_the_report(tmp_path, monkeypatch):
     monkeypatch.setattr(loop, "LOGS", str(tmp_path / "logs"))
     repo = watch_repo(tmp_path)
     path = put(repo, "a.md", "---\ntitle: A\nstatus: todo\n---\nbody\n")
-    children = loop.watch_once({"r": str(repo)}, {}, 2, spawner([]))
+    children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner([]))
     proc = children[str(path)][1]
     proc.returncode = 0
     proc.output = "ready: ok\nreport: C:/logs/loop-a.md\n"
-    loop.watch_once({"r": str(repo)}, children, 2, spawner([]))
+    loop.watch_once({"r": entry(repo)}, children, 2, spawner([]))
     task = taskfile.load_task(str(path))
     assert (task["status"], task["result"], task["pid"]) == ("done", "C:/logs/loop-a.md", "")
     assert task["reason"] == ""
@@ -578,13 +635,14 @@ def test_exit_zero_marks_done_and_records_the_report(tmp_path, monkeypatch):
 
 def test_exit_one_marks_blocked_with_the_first_line_of_the_message(tmp_path, monkeypatch):
     monkeypatch.setattr(loop, "LOGS", str(tmp_path / "logs"))
+    monkeypatch.setattr(loop.config, "load", lambda: {"unblock_attempts": 0})
     repo = watch_repo(tmp_path)
     path = put(repo, "b.md", "---\ntitle: B\nstatus: todo\n---\nbody\n")
-    children = loop.watch_once({"r": str(repo)}, {}, 2, spawner([]))
+    children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner([]))
     proc = children[str(path)][1]
     proc.returncode = 1
     proc.output = "blocked: gate: scope: evil.txt\nreport: C:/logs/loop-b.md\n"
-    loop.watch_once({"r": str(repo)}, children, 2, spawner([]))
+    loop.watch_once({"r": entry(repo)}, children, 2, spawner([]))
     task = taskfile.load_task(str(path))
     assert (task["status"], task["result"], task["pid"]) == ("blocked", "C:/logs/loop-b.md", "")
     assert task["reason"] == "gate: scope: evil.txt"
@@ -595,7 +653,7 @@ def test_stale_running_task_is_blocked_as_interrupted(tmp_path, monkeypatch):
     repo = watch_repo(tmp_path)
     path = put(repo, "s.md", "---\ntitle: S\nstatus: running\npid: 42\n---\nbody\n")
     monkeypatch.setattr(loop, "_pid_running", lambda pid: False)
-    loop._block_stale([str(repo)])
+    loop._block_stale([entry(repo)])
     task = taskfile.load_task(str(path))
     assert (task["status"], task["reason"], task["pid"]) == ("blocked", "interrupted", "")
 
@@ -622,7 +680,7 @@ def test_child_gets_the_task_session_and_base(tmp_path, monkeypatch):
     repo = watch_repo(tmp_path)
     put(repo, "a.md", "---\ntitle: A\nstatus: todo\nfrom: session-7\nbase: dev\n---\nbody\n")
     started = []
-    loop.watch_once({"r": str(repo)}, {}, 2, spawner(started))
+    loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
     cmd, env = started[0]
     assert env["AGENTOPS_SESSION_ID"] == "session-7"
     assert cmd[cmd.index("--base") + 1] == "dev"
@@ -633,7 +691,368 @@ def test_an_answered_task_resumes_once(tmp_path, monkeypatch):
     repo = watch_repo(tmp_path)
     path = put(repo, "a.md", "---\ntitle: A\nstatus: todo\nresume: C:/logs/answer-x.md\n---\nbody\n")
     started = []
-    loop.watch_once({"r": str(repo)}, {}, 2, spawner(started))
+    loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
     cmd, _ = started[0]
     assert cmd[cmd.index("--resume") + 1:cmd.index("--resume") + 3] == ["--notes", "C:/logs/answer-x.md"]
     assert "resume:" not in path.read_text(encoding="utf-8")
+
+
+def test_without_resume_an_existing_worktree_is_still_refused(env):
+    rec = calls()
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker_ok(rec),
+                                    review_text(rec, "NO FINDINGS"), verdict_text(rec, "VERDICT: PASS"))
+    assert status == "ready", message
+    rec = calls()
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker_ok(rec),
+                                    review_text(rec, "NO FINDINGS"), verdict_text(rec, "VERDICT: PASS"))
+    assert status == "blocked" and "already exists" in message
+    assert rec["worker"] == []
+    assert worktree(env).exists()
+
+
+def unblock_env(tmp_path, monkeypatch, task_text=None):
+    repo = watch_repo(tmp_path)
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    monkeypatch.setattr(loop, "LOGS", str(logs))
+    path = put(repo, "work.md", task_text or "---\ntitle: W\nstatus: todo\n---\nbody\n")
+    report = logs / "loop-work-20261224-000000.md"
+    report.write_text("# loop: work\n", encoding="utf-8")
+    return repo, logs, path, report
+
+
+def fail_child(children, path, report, reason="verdict: VERDICT: FAIL"):
+    proc = children[str(path)][1]
+    proc.returncode = 1
+    proc.output = f"blocked: {reason}\nreport: {report}\n"
+
+
+def settle():
+    """Wait for the background diagnoses the watcher started (it must not block on them itself)."""
+    for thread in list(loop._DIAGNOSES):
+        thread.join(30)
+    assert not [t for t in loop._DIAGNOSES if t.is_alive()], "a diagnosis did not finish"
+
+
+def test_verdict_block_is_diagnosed_and_retried_with_notes(tmp_path, monkeypatch):
+    repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(loop.config, "load", lambda: {
+        "unblock_attempts": 2, "unblock_model": "sonnet", "final": {"harness": "claude-code", "model": "opus"}})
+    seen = []
+
+    def fake_call(worktree, model, prompt):
+        seen.append((worktree, model, prompt))
+        return json.dumps({"decision": "retry", "why": "missed test",
+                           "notes": "## In plain words\n- add the missing test"})
+
+    monkeypatch.setattr(loop, "unblock_call", fake_call)
+    started = []
+    children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
+    assert started_tasks(started) == ["work.md"]
+    fail_child(children, path, report)
+    loop.watch_once({"r": entry(repo)}, children, 2, spawner(started))
+    settle()
+    assert len(seen) == 1
+    assert seen[0][0].endswith("factory-work") and seen[0][1] == "sonnet"
+    assert "verdict: VERDICT: FAIL" in seen[0][2]
+    task = taskfile.load_task(str(path))
+    assert task["status"] == "running" and task["reason"] == ""
+    assert loop._header(str(path))["attempts"] == "1"
+    retry_cmd = started[-1][0]
+    assert retry_cmd[retry_cmd.index("--resume") + 1:retry_cmd.index("--resume") + 3][0] == "--notes"
+    notes_path = retry_cmd[retry_cmd.index("--notes") + 1]
+    assert Path(notes_path).read_text(encoding="utf-8") == "## In plain words\n- add the missing test"
+    assert str(path) in children
+    log = logs / "unblock-work-1.md"
+    text = log.read_text(encoding="utf-8")
+    assert "## Sources" in text and "## Answer" in text and "block reason" in text
+
+
+def test_unblock_stops_after_the_configured_attempts(tmp_path, monkeypatch):
+    repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(loop.config, "load", lambda: {
+        "unblock_attempts": 2, "unblock_model": "sonnet", "final": {"harness": "claude-code", "model": "opus"}})
+    called = []
+
+    def fake_call(worktree, model, prompt):
+        called.append(model)
+        return json.dumps({"decision": "retry", "why": "x", "notes": "## In plain words\n- try again"})
+
+    monkeypatch.setattr(loop, "unblock_call", fake_call)
+    started = []
+    children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
+    for n in (1, 2):
+        fail_child(children, path, report)
+        loop.watch_once({"r": entry(repo)}, children, 2, spawner(started))
+        settle()
+        assert loop._header(str(path))["attempts"] == str(n)
+        assert taskfile.load_task(str(path))["status"] == "running"
+    fail_child(children, path, report)
+    loop.watch_once({"r": entry(repo)}, children, 2, spawner(started))
+    settle()
+    task = taskfile.load_task(str(path))
+    assert task["status"] == "blocked" and task["reason"].startswith("needs you: ")
+    assert "used up" in task["reason"]
+    assert loop._header(str(path))["attempts"] == "2"
+    assert called == ["sonnet", "sonnet"]
+    assert len(started) == 3                           # first run + two retries, no third
+    assert str(path) not in children
+    assert "QUESTION: automatic retries are used up" in report.read_text(encoding="utf-8")
+
+
+def test_unblock_give_up_leaves_needs_you_and_a_question(tmp_path, monkeypatch):
+    repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(loop.config, "load", lambda: {
+        "unblock_attempts": 2, "unblock_model": "sonnet", "final": {"harness": "claude-code", "model": "opus"}})
+    monkeypatch.setattr(loop, "unblock_call", lambda *a: json.dumps(
+        {"decision": "give_up", "why": "needs a design choice", "needs": "decide the layout"}))
+    started = []
+    children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
+    fail_child(children, path, report)
+    loop.watch_once({"r": entry(repo)}, children, 2, spawner(started))
+    settle()
+    task = taskfile.load_task(str(path))
+    assert task["status"] == "blocked"
+    assert task["reason"] == "needs you: decide the layout"
+    assert task["result"] == str(logs / "unblock-work-1.md")
+    assert loop._header(str(path))["attempts"] == "1"
+    assert "QUESTION: decide the layout" in report.read_text(encoding="utf-8")
+    assert len(started) == 1
+    assert (logs / "unblock-work-1.md").exists()
+
+
+def test_unblock_answer_that_is_not_json_is_a_give_up(tmp_path, monkeypatch):
+    repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(loop.config, "load", lambda: {
+        "unblock_attempts": 2, "unblock_model": "sonnet", "final": {"harness": "claude-code", "model": "opus"}})
+    monkeypatch.setattr(loop, "unblock_call", lambda *a: "I think the worker should try again")
+    started = []
+    children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
+    fail_child(children, path, report)
+    loop.watch_once({"r": entry(repo)}, children, 2, spawner(started))
+    settle()
+    task = taskfile.load_task(str(path))
+    assert task["status"] == "blocked"
+    assert task["reason"].startswith("needs you: ")
+    assert task["result"] == str(logs / "unblock-work-1.md")
+    assert "QUESTION: " in report.read_text(encoding="utf-8")
+    assert len(started) == 1
+
+
+def test_interrupted_task_gets_no_diagnosis(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop, "LOGS", str(tmp_path / "logs"))
+    repo = watch_repo(tmp_path)
+    path = put(repo, "s.md", "---\ntitle: S\nstatus: running\npid: 42\n---\nbody\n")
+    called = []
+    monkeypatch.setattr(loop, "unblock_call", lambda *a: called.append(a))
+    monkeypatch.setattr(loop, "_pid_running", lambda pid: False)
+    loop._block_stale([entry(repo)])
+    task = taskfile.load_task(str(path))
+    assert (task["status"], task["reason"]) == ("blocked", "interrupted")
+    assert called == []
+
+
+def test_stopped_task_gets_no_diagnosis(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop, "LOGS", str(tmp_path / "logs"))
+    repo = watch_repo(tmp_path)
+    path = put(repo, "s.md", "---\ntitle: S\nstatus: blocked\nreason: stopped\nstep: verdict\n---\nbody\n")
+    called = []
+    monkeypatch.setattr(loop, "unblock_call", lambda *a: called.append(a))
+    loop.watch_once({"r": entry(repo)}, {}, 2, spawner([]))
+    task = taskfile.load_task(str(path))
+    assert (task["status"], task["reason"]) == ("blocked", "stopped")
+    assert called == []
+
+
+def test_unknown_repo_gets_no_diagnosis(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(loop, "unblock_call", lambda *a: called.append(a))
+    not_a_repo = tmp_path / "nowhere"
+    (not_a_repo / "tasks").mkdir(parents=True)
+    path = not_a_repo / "tasks" / "x.md"
+    path.write_text("---\ntitle: X\nstatus: todo\n---\nbody\n", encoding="utf-8")
+    repos = loop.watcher_repos({"repos": {"gone": entry(not_a_repo)}})
+    assert repos == {}
+    assert loop.watch_once(repos, {}, 2, spawner([])) == {}
+    assert called == []
+    assert "status: todo" in path.read_text(encoding="utf-8")
+
+
+def test_fetch_block_gets_no_diagnosis(tmp_path, monkeypatch):
+    repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
+    called = []
+    monkeypatch.setattr(loop, "unblock_call", lambda *a: called.append(a))
+    started = []
+    children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
+    fail_child(children, path, report, reason="fetch: could not read from remote")
+    loop.watch_once({"r": entry(repo)}, children, 2, spawner(started))
+    task = taskfile.load_task(str(path))
+    assert task["status"] == "blocked" and task["reason"].startswith("fetch:")
+    header = loop._header(str(path))
+    assert header["step"] == "fetch" and not header.get("attempts")
+    assert called == [] and len(started) == 1
+    assert not list(logs.glob("unblock-*.md"))
+
+
+def test_unblock_attempts_zero_makes_no_call(tmp_path, monkeypatch):
+    repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(loop.config, "load", lambda: {
+        "unblock_attempts": 0, "unblock_model": "sonnet", "final": {"harness": "claude-code", "model": "opus"}})
+    called = []
+    monkeypatch.setattr(loop, "unblock_call", lambda *a: called.append(a))
+    started = []
+    children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
+    fail_child(children, path, report)
+    loop.watch_once({"r": entry(repo)}, children, 2, spawner(started))
+    task = taskfile.load_task(str(path))
+    assert task["status"] == "blocked" and task["reason"].startswith("verdict:")
+    assert called == [] and len(started) == 1
+    assert not list(logs.glob("unblock-*.md"))
+
+
+@pytest.mark.parametrize("config_text,expected", [
+    (None, "sonnet"),
+    ("roles:\n  final:\n    harness: opencode\n    models: [github-copilot/gpt-6.2-sol]\n",
+     "github-copilot/gpt-6.2-sol"),
+    ("unblock_model: haiku\n", "haiku"),
+])
+def test_diagnosis_model_follows_settings(tmp_path, monkeypatch, config_text, expected):
+    config_path = tmp_path / "missing.yaml" if config_text is None else tmp_path / "config.yaml"
+    if config_text is not None:
+        config_path.write_text(config_text, encoding="utf-8")
+    monkeypatch.setattr(config, "PATH", str(config_path))
+    repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
+    captured = []
+
+    def fake_call(worktree, model, prompt):
+        captured.append(model)
+        return json.dumps({"decision": "give_up", "why": "x", "needs": "y"})
+
+    monkeypatch.setattr(loop, "unblock_call", fake_call)
+    started = []
+    children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
+    fail_child(children, path, report)
+    loop.watch_once({"r": entry(repo)}, children, 2, spawner(started))
+    settle()
+    assert captured == [expected]
+
+
+def test_unblock_call_uses_the_final_harness_read_only(tmp_path, monkeypatch):
+    seen = []
+
+    def fake_run(cmd, **kw):
+        seen.append((cmd, kw))
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    monkeypatch.setattr(loop.shutil, "which", lambda name: name)
+    monkeypatch.setattr(loop.subprocess, "run", fake_run)
+    monkeypatch.setattr(config, "PATH", str(tmp_path / "missing.yaml"))
+    assert loop.unblock_call(str(tmp_path), "sonnet", "prompt") == "ok"
+    cmd, kw = seen[0]
+    assert cmd[cmd.index("--model") + 1] == "sonnet" and "Read,Grep,Glob" in cmd
+    assert kw["input"] == "prompt" and kw["cwd"] == str(tmp_path)
+
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("roles:\n  final:\n    harness: opencode\n    models: [github-copilot/gpt-6.2-sol]\n",
+                           encoding="utf-8")
+    monkeypatch.setattr(config, "PATH", str(config_path))
+    opencode = []
+    monkeypatch.setattr(loop, "opencode_verdict",
+                        lambda wt, model, prompt: opencode.append((wt, model, prompt)) or "answer")
+    assert loop.unblock_call(str(tmp_path), "github-copilot/gpt-6.2-sol", "prompt") == "answer"
+    assert opencode == [(str(tmp_path), "github-copilot/gpt-6.2-sol", "prompt")]
+
+
+def test_diagnosis_prompt_caps_the_diff_at_40000_characters(tmp_path, monkeypatch):
+    repo = local_repo(tmp_path)
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    monkeypatch.setattr(loop, "LOGS", str(logs))
+    monkeypatch.setattr(config, "PATH", str(tmp_path / "missing.yaml"))
+    task = put(repo, "big.md", "---\ntitle: Big\nallowed: *\nchecks:\nstatus: todo\n---\nbody\n")
+    worktrees = repo / ".claude" / "worktrees"
+    worktrees.mkdir(parents=True)
+    wt = worktrees / "factory-big"
+    git(repo, "worktree", "add", "-q", str(wt), "-b", "factory/big", "--no-track", "main")
+    (wt / "base.txt").write_text("START\n" + "x" * 60_000 + "\nMIDDLE\n" + "y" * 20_000 + "\nEND\n",
+                                 encoding="utf-8")
+    report = logs / "loop-big-20261224-000000.md"
+    report.write_text("# loop: big\n", encoding="utf-8")
+    prompts = []
+
+    def fake_call(worktree_path, model, prompt):
+        prompts.append(prompt)
+        return json.dumps({"decision": "give_up", "why": "x", "needs": "y"})
+
+    monkeypatch.setattr(loop, "unblock_call", fake_call)
+    started = []
+    children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
+    fail_child(children, task, report)
+    loop.watch_once({"r": entry(repo)}, children, 2, spawner(started))
+    settle()
+    assert len(prompts) == 1
+    assert "START" in prompts[0] and "END" not in prompts[0]
+    assert "cut at 40,000 characters" in prompts[0]
+    assert len(prompts[0]) < 60_000
+
+def test_diagnosis_diff_shows_new_and_staged_files(tmp_path):
+    repo = local_repo(tmp_path)
+    worktrees = repo / ".claude" / "worktrees"
+    worktrees.mkdir(parents=True)
+    wt = worktrees / "factory-new"
+    git(repo, "worktree", "add", "-q", str(wt), "-b", "factory/new", "--no-track", "main")
+    (wt / "brand-new.py").write_text("print('hello new file')\n", encoding="utf-8")
+    (wt / "staged.txt").write_text("staged body\n", encoding="utf-8")
+    git(wt, "add", "staged.txt")
+    diff = loop._unblock_diff(str(wt), "main")
+    assert "git status" in diff and "brand-new.py" in diff
+    assert "hello new file" in diff               # the new file's text, which plain git diff omits
+    assert "staged body" in diff                  # staged changes, which plain git diff omits too
+
+
+def test_a_slow_diagnosis_does_not_stop_the_watcher(tmp_path, monkeypatch):
+    repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(loop.config, "load", lambda: {
+        "unblock_attempts": 2, "unblock_model": "sonnet", "final": {"harness": "claude-code", "model": "opus"}})
+    release = threading.Event()
+
+    def slow_call(*args):
+        release.wait(10)
+        return json.dumps({"decision": "give_up", "why": "x", "needs": "y"})
+
+    monkeypatch.setattr(loop, "unblock_call", slow_call)
+    started = []
+    children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
+    fail_child(children, path, report)
+    put(repo, "next.md", "---\ntitle: Next\nstatus: todo\n---\nbody\n")
+    loop.watch_once({"r": entry(repo)}, children, 2, spawner(started))
+    assert started_tasks(started) == ["work.md", "next.md"]   # the scan did not wait for the model
+    release.set()
+    settle()
+
+
+def test_an_answer_during_the_diagnosis_is_kept(tmp_path, monkeypatch):
+    repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(loop.config, "load", lambda: {
+        "unblock_attempts": 2, "unblock_model": "sonnet", "final": {"harness": "claude-code", "model": "opus"}})
+    reached, release = threading.Event(), threading.Event()
+
+    def waiting_call(*args):
+        reached.set()
+        release.wait(10)
+        return json.dumps({"decision": "retry", "why": "x", "notes": "## In plain words\n- try again"})
+
+    monkeypatch.setattr(loop, "unblock_call", waiting_call)
+    started = []
+    children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
+    fail_child(children, path, report)
+    loop.watch_once({"r": entry(repo)}, children, 2, spawner(started))
+    assert reached.wait(10)
+    assert taskfile.load_task(str(path))["status"] == "diagnosing"   # not blocked-for-the-user yet
+    taskfile.set_status(str(path), "todo", resume="C:/logs/answer-report.md", reason=None)
+    release.set()
+    settle()
+    task = taskfile.load_task(str(path))
+    assert (task["status"], task["resume"], task["reason"]) == ("todo", "C:/logs/answer-report.md", "")
+    assert loop._header(str(path))["attempts"] == "1"
+    assert len(started) == 1 and str(path) not in children   # the user's answer starts the retry, not us

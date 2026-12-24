@@ -16,6 +16,8 @@ import urllib.parse
 import config
 import hosts
 import mcp_tools
+import open_pr
+import usage
 from adapters import claude_code, opencode
 from adapters.claude_code import TAILS, your_move
 from adapters.common import LOG_LINES, describe, folder, readable
@@ -46,6 +48,20 @@ def opened_documents(tool_input):
         r"\.agentops/kb/\d+-([\w-]+)/([^\s\"']+\.(?:mdx?|txt|rst|adoc|csv|json|ya?ml))\b", text)]
 
 
+def run_kind(run):
+    """What kind of work a run is: development, learning, a task type such as support or investigation, or
+    unknown. Newer logs record it; older ones are told apart by what they hold."""
+    kind = str(run.get("kind") or "").strip().lower()
+    if kind:
+        return kind
+    if run.get("answer"):       # ask.py titles an answer "<type>: ..." and its review "review of <type>: ..."
+        first = re.sub(r"^review of ", "", run["title"].lower()).split(":", 1)[0].strip()
+        return first if re.fullmatch(r"[\w-]{1,30}", first) and ":" in run["title"] else "unknown"
+    if run["id"].startswith("learn-"):
+        return "learning"
+    return "development" if run.get("task") else "unknown"     # only run_worker.py records its task file
+
+
 def parse(path, keep=8):
     name = re.sub(r"-\d{8}-\d{6}$", "", os.path.basename(path)[:-len(".jsonl")])
     run = {"title": name, "worktree": name, "revision": False, "models": [], "events": [], "cost": 0.0,
@@ -62,7 +78,7 @@ def parse(path, keep=8):
             run["start"] = run["start"] or dt.datetime.fromisoformat(e["at"]).timestamp()
             run["models"].append({"name": e["model"].split("/")[-1], "status": "running", "cost": 0.0})
             run.update({k: e[k] for k in ("title", "worktree", "revision", "session", "skills", "pid", "task", "tier", "notes",
-                                             "ponytail", "given", "answer") if k in e})
+                                             "ponytail", "given", "answer", "kind") if k in e})
             run["status"] = run["seconds"] = None
         elif kind == "agentops_end" and run["models"]:
             run["models"][-1]["status"] = run["status"] = e["status"]
@@ -86,6 +102,7 @@ def parse(path, keep=8):
             run["report"] = part.get("text", "").strip()[:2000]
             run["events"].append("says: " + run["said"][:200])
     run["events"] = run["events"][-keep:]
+    run["kind"] = run_kind(run)
     return run
 
 
@@ -323,25 +340,35 @@ def _inside_logs(path):
         return False
 
 
+def task_paths(repos):
+    """Task file path by `<repo name>/<path under tasks/>`; only files the watcher scans."""
+    out = {}
+    for repo, entry in (repos or {}).items():
+        folder, root = entry["path"], entry["tasks"]
+        if not (os.path.isdir(folder)
+                and hosts.git(folder, "rev-parse", "--is-inside-work-tree").strip() == "true"):
+            continue                        # the watcher skips a path that is not a git repository
+        for file in sorted(glob.glob(os.path.join(root, "**", "*.md"), recursive=True)):
+            out[f"{repo}/{os.path.relpath(file, root)[:-3].replace(os.sep, '/')}"] = file
+    return out
+
+
 def taskfiles(repos):
     """Every task file the watcher scans that has a status."""
     out = []
-    for repo, path in (repos or {}).items():
-        if not os.path.isdir(path) or hosts.git(path, "rev-parse", "--is-inside-work-tree").strip() != "true":
-            continue                        # the watcher skips a path that is not a git repository
-        root = os.path.join(path, "tasks")
-        for file in sorted(glob.glob(os.path.join(root, "**", "*.md"), recursive=True)):
-            try:
-                task = load_task(file)
-                when = os.path.getmtime(file)
-            except (OSError, UnicodeDecodeError, ValueError):    # a file that cannot be read is skipped
-                continue
-            if not task["status"]:
-                continue
-            out.append({"repo": repo, "name": os.path.relpath(file, root)[:-3].replace("\\", "/"),
-                        "title": task["title"], "status": task["status"], "from": task["from"],
-                        "reason": task["reason"], "result": task["result"] if _inside_logs(task["result"]) else "",
-                        "mtime": when})         # the page groups "done today" by it
+    for task_id, path in task_paths(repos).items():
+        try:
+            task = load_task(path)
+            when = os.path.getmtime(path)
+        except (OSError, UnicodeDecodeError, ValueError):    # a file that cannot be read is skipped
+            continue
+        if not task["status"]:
+            continue
+        repo, _, name = task_id.partition("/")
+        out.append({"repo": repo, "name": name,
+                    "title": task["title"], "status": task["status"], "from": task["from"],
+                    "reason": task["reason"], "result": task["result"] if _inside_logs(task["result"]) else "",
+                    "mtime": when})         # the page groups "done today" by it
     return out
 
 
@@ -354,6 +381,8 @@ def read_state(hours):
     now = time.time()
     runs = []
     for path in glob.glob(os.path.join(HERE, "logs", "*.jsonl")):
+        if os.path.basename(path) == "usage.jsonl":     # a record per model call, not a worker run
+            continue
         st = os.stat(path)
         if now - st.st_mtime > hours * 3600:
             continue
@@ -371,10 +400,21 @@ def read_state(hours):
         except (OSError, ValueError, KeyError, TypeError):
             continue
     tasks = claude_code.sessions(hours, now)
+    skip = {i for _, run in runs for i in run["opencode"]}
     try:
-        tasks.update(opencode.sessions(hours, now, {i for _, run in runs for i in run["opencode"]}))
+        tasks.update(opencode.sessions(hours, now, skip))
     except (opencode.sqlite3.Error, ValueError) as e:       # a changed or locked database must not blank the board
         print(f"opencode: {e}", file=sys.stderr) if sys.stderr else None
+    # The board only needs `hours`, but the usage panels reach back 30 days: read the planner sessions that far too.
+    plan_tasks = tasks
+    if hours < 30 * 24:
+        plan_tasks = claude_code.sessions(30 * 24, now)
+        try:
+            plan_tasks.update(opencode.sessions(30 * 24, now, skip))
+        except (opencode.sqlite3.Error, ValueError) as e:
+            print(f"opencode: {e}", file=sys.stderr) if sys.stderr else None
+    all_usage = usage.within(usage.read(os.path.join(HERE, "logs", "usage.jsonl"))
+                             + usage.planner(plan_tasks.values()), 30)
     spent, workers, claude = 0.0, {}, {}
     for task in tasks.values():
         prs = {}
@@ -421,7 +461,8 @@ def read_state(hours):
         seconds = run["seconds"] if run["seconds"] is not None else round((now if live else st.st_mtime) - run["start"])
         task_file = run.get("task") or ""
         task["agents"].append({
-            "role": "Reviews" if is_review(run) else "Helpers" if run.get("answer") else "Coding", "title": run["title"],
+            "role": "Reviews" if is_review(run) else "Helpers" if run.get("answer") else "Coding", "kind": run["kind"],
+            "title": run["title"],
             "model": " \u2192 ".join(m["name"] for m in run["models"]), "state": what, "start": run["start"],
             "seconds": seconds, "tools": run["tools"], "usage": f"${run['cost']:.4f}",
             "worktree": run["worktree"],
@@ -430,13 +471,17 @@ def read_state(hours):
             "summary": gist(run["title"], "" if live else run["report"]),
             "handed": "folder " + re.split(r"[\\/]", run["worktree"])[-1], "returned": run["said"] if not live else "",
             "events": run["events"], "skills": run["skills"], "given": run["given"], "opened": run["opened"], "id": run["id"], "report": readable(run["report"]),
-            "can_stop": live and bool(run.get("pid")), "can_rerun": can_rerun(run, what)})
-    for task in tasks.values():
+            "can_stop": live and bool(run.get("pid")), "can_rerun": can_rerun(run, what),
+            "can_pr": not task["prs"] and os.path.isfile(open_pr._marker(run["worktree"])),
+            "can_fix": can_fix(run, what)})
+    for key, task in tasks.items():
         task["agents"].sort(key=lambda a: a["start"])
         busy = sum(a["state"] in ("working", *LIVE_STAGES) for a in task["agents"])
         t = task.pop("transcript")
         task["busy"] = busy
+        task["kinds"] = sorted({a["kind"] for a in task["agents"] if a.get("kind")})   # Claude subagents have none
         task["handovers"] = handovers(task.pop("runs"), task.pop("edits"))
+        task["usage_total"] = usage.totals(usage.group([r for r in all_usage if r.get("session") == key]))
         names = {"app": "OpenCode", "agent": "OpenCode"} if task.get("harness") == "OpenCode" else {}
         task["urgent"], task["you"] = (your_move(t, task["state"] == "working", now - task["last"], busy, **names) if t
                                        else (False, "Nothing"))
@@ -458,12 +503,19 @@ def read_state(hours):
             continue
     order = sorted(tasks.items(), key=lambda kv: (kv[0] != "", kv[1]["state"] == "working" or kv[1]["busy"] > 0, kv[1]["last"]),
                    reverse=True)
+    panels = {}
+    for name, days in (("today", 1), ("7", 7), ("30", 30)):
+        rows = usage.group(usage.within(all_usage, days))
+        panels[name] = {"rows": rows, "total": usage.totals(rows)}
     try:
-        mcp = mcp_tools.view(config.load())
-    except Exception:                       # a settings file that cannot be read must not blank the board
-        mcp = []
+        cfg = config.load()
+        repos, settings_error = cfg.get("repos"), ""
+        mcp = mcp_tools.view(cfg)
+    except Exception as e:              # noqa: BLE001 - a broken settings file must not blank the board
+        repos, settings_error, mcp = {}, str(e), []
     return {"tasks": [dict(v, id=k) for k, v in order], "today": spent, "budget": BUDGET, "workers": workers,
-            "claude": claude, "mcp": mcp, "blocked": blocked_tasks(), "taskfiles": taskfiles(config.load().get("repos"))}
+            "claude": claude, "usage": panels, "mcp": mcp, "blocked": blocked_tasks(), "taskfiles": taskfiles(repos),
+            "settings_error": settings_error, "repos": list(repos or {})}
 
 
 PAGE = r"""<!doctype html><meta charset="utf-8"><title>agentops</title><meta name="viewport" content="width=device-width">
@@ -490,6 +542,10 @@ a{color:#4c8dff;margin-right:10px}.doing{margin-top:2px;overflow:hidden;white-sp
 .col h3{font-size:13px;margin:12px 0 6px}.agent{cursor:pointer;font-size:13px}.agent.live{border-color:#4c8dff}
 .tag{display:inline-block;padding:0 8px;border-radius:9px;background:#2c333b;font-size:11px;margin-left:6px}
 .live .tag{background:#1f4a8a}.tag.passed,.tag.done{background:#1d5c36}.tag.failed,.tag.checksfailed,.tag.stopped{background:#7a2a2a}
+.kind{display:inline-block;border:1px solid;border-radius:5px;padding:0 6px;margin-right:6px;font-size:11px;font-weight:700;
+letter-spacing:.04em;background:none;cursor:pointer}
+.kind.development{color:#4c8dff}.kind.investigation{color:#2fbf9b}.kind.support{color:#f2a623}.kind.learning{color:#c4b8ff}
+.kind.unknown,.kind.other{color:#8b949e}.kind.on{background:#2c333b}
 .skill{display:inline-block;border:1px solid #4a4270;color:#c4b8ff;border-radius:6px;padding:0 6px;margin:2px 4px 0 0}
 .ask{white-space:pre-wrap;word-break:break-word}
 .small{font-size:12px;color:#8b949e;margin-top:3px;word-break:break-word}
@@ -510,18 +566,26 @@ table{border-collapse:collapse;margin:0 16px 12px;font-size:13px}td,th{padding:3
 .blabel.said i{flex:none;font-style:normal;color:#6e7781}
 .answer{border:2px solid #f2a623;background:#2b2314}.answer textarea{width:100%;box-sizing:border-box;min-height:70px;
 margin-top:8px;background:#0f1216;color:#e6e6e6;border:1px solid #4a5560;border-radius:6px;font:13px system-ui}
+#newtask input,#newtask select{background:#0f1216;color:#e6e6e6;border:1px solid #4a5560;border-radius:6px;
+font:13px system-ui;margin:4px 6px 0 0;padding:2px 6px}
+#newtask textarea{width:100%;box-sizing:border-box;min-height:60px;margin-top:8px;background:#0f1216;color:#e6e6e6;
+border:1px solid #4a5560;border-radius:6px;font:13px system-ui}
 .answer ul{margin:6px 0;padding-left:20px}
 .breathe{animation:breathe 2s ease-in-out infinite}@keyframes breathe{50%{opacity:.3}}
 @media (prefers-reduced-motion:reduce){.breathe,.dot.now{animation:none!important}}
-</style><h1>agentops <span id="sum" class="dim"></span></h1><div id="costs"></div><div id="tasks"></div><div id="tools"></div><div id="board"></div><div id="tip" hidden></div>
+</style><h1>agentops <span id="sum" class="dim"></span></h1><div id="settings" class="over"></div><div id="usage"></div><div id="newtask"></div><div id="tasks"></div><div id="tools"></div><div id="board"></div><div id="tip" hidden></div>
 <script>
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const LIVE = ['working','coding','answering','reviewing','checks','handing over'];
 const STAGES = ['Plan', 'Code', 'Review', 'Checks', 'PR'];
 const dur = s => s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm ' + s % 60 + 's' : Math.floor(s / 3600) + 'h';
 const open = new Map(), shown = new Map(), logs = {};   // shown: card key -> agent id
-let filter = null, showIdle = false, last = '';
+let filter = null, kindFilter = null, showIdle = false, last = '';
 const drafts = {};   // answers being typed survive the redraws
+const KINDS = {development: 'DEV', investigation: 'INVESTIGATE', support: 'SUPPORT', learning: 'LEARN', unknown: 'UNKNOWN'};
+const kindBadge = (kind, tag = 'span') => !kind ? '' :
+  `<${tag} class="kind ${esc(kind in KINDS ? kind : 'other')} ${kind === kindFilter ? 'on' : ''}"${
+  tag === 'button' ? ` data-kind="${esc(kind)}" title="Show only this kind of work"` : ''}>${esc(KINDS[kind] || String(kind).toUpperCase())}</${tag}>`;
 const skills = list => `<div class="small">skills: ${list === null ? 'not recorded' : list.length ?
   list.map(s => `<span class="skill">${esc(s)}</span>`).join('') : 'none loaded'}</div>`;
 const used = a => !(a.given || []).length ? '' : `<div class="small">given: ${a.given.map(esc).join(', ')}${
@@ -529,7 +593,7 @@ const used = a => !(a.given || []).length ? '' : `<div class="small">given: ${a.
   '<br>opened: ' + (a.opened.length ? a.opened.map(esc).join(', ') : 'no documents from the knowledge base') : ''}</div>`;
 function box(a, key) {
   const live = LIVE.includes(a.state);
-  return `<div class="box agent ${live ? 'live' : ''}" data-key="${esc(key)}" data-id="${esc(a.id)}"><b>${esc(a.title)}</b>
+  return `<div class="box agent ${live ? 'live' : ''}" data-key="${esc(key)}" data-id="${esc(a.id)}">${kindBadge(a.kind)}<b>${esc(a.title)}</b>
     <span class="tag ${a.state.replace(' ', '')}">${esc(a.state)}</span>
     <div class="small">${esc(a.model)} - ${dur(a.seconds)} - ${a.tools} tool calls - ${esc(a.usage)}</div>
     ${skills(a.skills)}${used(a)}
@@ -538,6 +602,7 @@ function box(a, key) {
     ${live && a.events.length ? `<div class="small">now: ${esc(a.events.at(-1).slice(0, 90))}</div>` : ''}
     ${a.can_stop ? `<button data-act="stop" data-id="${esc(a.id)}">Stop</button>` : ''}
     ${a.can_rerun ? `<button data-act="rerun" data-id="${esc(a.id)}">Re-run</button>` : ''}
+    ${a.can_pr ? `<button data-act="open_pr" data-id="${esc(a.id)}">Open PR</button>` : ''}
     ${shown.has(key) ? `<pre data-log="${esc(key)}">${(logs[a.id] || a.events).map(esc).join('\n')}</pre>` : ''}</div>`;
 }
 function column(t, name) {
@@ -550,17 +615,31 @@ function column(t, name) {
     (hidden ? `<div class="small">+ ${hidden} earlier</div>` : '') + '</div>';
 }
 const k = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : n;
+const sessusage = t => { const u = t.usage_total; return !u || !u.calls ? '' :
+  ` \u00b7 ${k(u.input)} in / ${k(u.output)} out / ${k(u.cache_read)} cache read / ${k(u.cache_write)} cache write` +
+  ` \u00b7 list ${esc(u.list_label || 'no price')}`; };
+let period = 'today';
 function money(d) {
   const share = d.today / d.budget, cls = share >= 1 ? 'over' : share >= 0.8 ? 'near' : 'dim';
-  const rows = (obj, cells) => Object.entries(obj).map(([name, v]) => `<tr><td>${esc(name)}</td>${cells(v)}</tr>`).join('');
-  const isOpen = open.get('costs') ?? false;
-  costs.innerHTML = `<details data-id="costs" ${isOpen ? 'open' : ''}><summary>Costs
+  const panel = d.usage[period] || {rows: [], total: {}};
+  const cells = r => `<tr><td>${esc(r.role)}</td><td>${esc(r.model)}</td><td>${r.calls}</td>` +
+    `<td>${k(r.input)}</td><td>${k(r.output)}</td><td>${k(r.cache_read)}</td><td>${k(r.cache_write)}</td>` +
+    `<td>${esc(r.paid_label || '')}</td><td>${esc(r.list_label || '')}</td></tr>`;
+  const total = panel.total || {};
+  const isOpen = open.get('usage') ?? false;
+  const buttons = [['today', 'Today'], ['7', '7 days'], ['30', '30 days']].map(([key, label]) =>
+    `<button class="chip" data-period="${key}" style="${period === key ? 'border-color:#4c8dff;color:#fff' : ''}">${label}</button>`).join('');
+  usage.innerHTML = `<details data-id="usage" ${isOpen ? 'open' : ''}><summary>Usage
     <span class="${cls}">$${d.today.toFixed(2)} of $${d.budget.toFixed(2)} OpenRouter today${share >= 1 ?
       ' - over budget' : share >= 0.8 ? ' - close to the limit' : ''}</span></summary>
-    <table><tr><th>Worker model (today)</th><th>Runs</th><th>Cost</th></tr>${rows(d.workers,
-      v => `<td>${v.runs}</td><td>$${v.cost.toFixed(4)}</td>`)}</table>
-    <table><tr><th>Model (sessions on this board)</th><th>Tokens out</th><th>Tokens in, incl. cache</th></tr>${rows(
-      d.claude, v => `<td>${k(v.out)}</td><td>${k(v.in)}</td>`)}</table></details>`;
+    <div class="small" style="margin:0 16px 6px">${buttons}</div>
+    <div class="past"><table><tr><th>Role</th><th>Model</th><th>Calls</th><th>Input</th><th>Output</th>
+      <th>Cache read</th><th>Cache write</th><th>Paid</th><th>List price</th></tr>
+      ${panel.rows.map(cells).join('') || '<tr><td colspan="9" class="dim">No model calls in this period.</td></tr>'}
+      ${panel.rows.length ? `<tr><td class="dim">Total</td><td></td><td>${total.calls}</td><td>${k(total.input)}</td>
+        <td>${k(total.output)}</td><td>${k(total.cache_read)}</td><td>${k(total.cache_write)}</td>
+        <td>${esc(total.paid_label || '')}</td><td>${esc(total.list_label || '')}</td></tr>` : ''}</table></div>
+    <div class="small" style="margin:0 16px 10px">List price is what the API would charge; not a bill.</div></details>`;
 }
 function showTools(d) {
   const list = d.mcp || [], isOpen = open.get('tools') ?? false;
@@ -576,20 +655,36 @@ function showTools(d) {
     <table><tr><th>Server</th><th>Allowed</th><th>Tool</th></tr>${rows || '<tr><td colspan="3" class="dim">No MCP servers registered.</td></tr>'}</table></details>`;
 }
 function tasklist(d) {
-  const groups = {running: [], todo: [], blocked: [], done: []};
+  const groups = {running: [], todo: [], blocked: [], done: [], cancelled: []};
   const today = new Date().toDateString();
   for (const t of d.taskfiles) {
     if (t.status === 'done') { if (new Date(t.mtime * 1000).toDateString() === today) groups.done.push(t); }
     else if (groups[t.status]) groups[t.status].push(t);
   }
-  const body = ['running', 'todo', 'blocked', 'done'].filter(s => groups[s].length).map(s =>
+  const body = ['running', 'todo', 'blocked', 'done', 'cancelled'].filter(s => groups[s].length).map(s =>
     `<div class="col"><h3>${s[0].toUpperCase() + s.slice(1)} (${groups[s].length})</h3>` +
     groups[s].map(t => `<div class="box"><b>${esc(t.title)}</b> <span class="tag ${esc(t.status)}">${esc(t.status)}</span>
       <div class="small">${esc(t.repo)}/${esc(t.name)}${t.from ? ' - from ' + esc(t.from) : ''}</div>
       ${t.reason ? `<div class="small">${esc(t.reason)}</div>` : ''}
-      ${t.result ? `<div class="small">${esc(t.result)}</div>` : ''}</div>`).join('') + '</div>').join('');
+      ${t.result ? `<div class="small">${esc(t.result)}</div>` : ''}
+      ${t.status === 'blocked' || t.status === 'cancelled' ? `<button data-act="retry" data-id="${esc(t.repo + '/' + t.name)}">Retry</button>` : ''}
+      ${t.status === 'todo' ? `<button data-act="cancel" data-id="${esc(t.repo + '/' + t.name)}">Cancel</button>` : ''}</div>`).join('') + '</div>').join('');
   return `<details data-id="tasks" ${open.get('tasks') ? 'open' : ''}><summary>Tasks (${d.taskfiles.length})</summary>
     ${body ? `<div class="cols">${body}</div>` : '<div class="small">No task files.</div>'}</details>`;
+}
+function newTask(d) {
+  if (!d.repos.length) return '';
+  const was = (k, start = '') => esc(drafts['new-' + k] ?? start);      // what was typed outlives a redraw
+  const field = (k, ph, start) => `<input data-field="${k}" data-draft="new-${k}" placeholder="${esc(ph)}" value="${was(k, start)}">`;
+  return `<details data-id="newtask" ${open.get('newtask') ? 'open' : ''}><summary>New task</summary><div class="box">
+    <select data-field="repo" data-draft="new-repo">${d.repos.map(r => `<option ${drafts['new-repo'] === r ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select>
+    ${field('name', 'file name (letters, digits, _ and -)')}
+    ${field('title', 'title')}
+    ${field('allowed', 'allowed globs, e.g. dashboard.py, tests/*')}
+    ${field('checks', 'checks, e.g. python -m pytest -q tests | python -m ruff check .')}
+    ${field('tier', 'tier', 'cheap')}
+    <textarea data-field="body" data-draft="new-body" placeholder="instructions for the worker">${was('body')}</textarea>
+    <button data-act="new_task">Create task</button></div></details>`;
 }
 function past(t) {
   if (!t.handovers.length) return '<div class="small past">No handovers or escalations in this session.</div>';
@@ -604,7 +699,8 @@ const links = t => (t.issue ? link(t.issue.url, 'issue ' + t.issue.label) : '') 
 const busy = t => t.state === 'working' || t.busy > 0;
 const repoOf = t => (t.issue || t.prs.at(-1))?.label.split(/[#!]/)[0] || t.project;   // worktree folders make poor tags
 const tags = t => [...new Set([repoOf(t), t.issue && '#' + t.issue.url.split('/').at(-1)].filter(Boolean))];
-const chips = t => (t.id ? `<button class="chip" data-copy="${esc(t.id)}" title="Copy session ID">${esc(t.id.slice(0, 4))}</button>` : '') +
+const chips = t => t.kinds.map(kind => kindBadge(kind, 'button')).join('') +
+  (t.id ? `<button class="chip" data-copy="${esc(t.id)}" title="Copy session ID">${esc(t.id.slice(0, 4))}</button>` : '') +
   (t.harness ? `<span class="chip">${esc(t.harness)}</span>` : '') +
   tags(t).map(g => `<button class="chip" data-tag="${esc(g)}">${esc(g)}</button>`).join('');
 const ago = t => t ? dur(Math.max(0, Math.round(Date.now() / 1000 - t))) + ' ago' : '';
@@ -659,7 +755,7 @@ function line(t) {
 }
 const row = t => `<div class="card line ${t.urgent ? 'urgent' : ''}" data-task="${esc(t.id)}">
   <div style="min-width:0"><b>${esc(t.title)}</b> <span class="small">${ago(t.last)}</span><div>${chips(t)}</div>
-  <div class="doing">${esc(doing(t))}</div></div><div>${track(t)}</div></div>`;
+  <div class="doing">${esc(doing(t))}</div><div class="small">${sessusage(t).slice(3)}</div></div><div>${track(t)}</div></div>`;
 function stuck(d) {
   if (!d.blocked.length) return '';
   return '<h2>Needs your answer</h2>' + d.blocked.map(b => `<div class="box answer"><b>${esc(b.title)}</b>
@@ -671,10 +767,11 @@ function stuck(d) {
     <button data-act="answer" data-id="${esc(b.id)}">Answer and continue</button></div>`).join('');
 }
 function list(d) {
-  const match = d.tasks.filter(t => !filter || tags(t).includes(filter));
+  const match = d.tasks.filter(t => (!filter || tags(t).includes(filter)) && (!kindFilter || t.kinds.includes(kindFilter)));
   const active = match.filter(t => t.urgent || busy(t)).sort((a, b) => b.urgent - a.urgent);
   const idle = match.filter(t => !t.urgent && !busy(t));
-  return stuck(d) + (filter ? `<div class="small">Only ${esc(filter)} <button data-tag="">show all</button></div>` : '') +
+  const only = [filter, kindFilter && (KINDS[kindFilter] || kindFilter)].filter(Boolean).map(esc).join(' + ');
+  return stuck(d) + (only ? `<div class="small">Only ${only} <button data-tag="">show all</button></div>` : '') +
     `<div class="line" style="padding:8px 14px 2px"><span class="small">Session</span><div class="names">${STAGES.map(n => `<span>${n}</span>`).join('')}</div></div>` +
     (active.map(row).join('') || '<div class="small">Nothing is running or waiting on you.</div>') +
     (idle.length ? `<button id="idle">${showIdle ? 'Hide' : 'Show'} ${idle.length} idle sessions</button>` : '') +
@@ -690,10 +787,18 @@ function full(t) {
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${t.queue.steps.map((s,i) =>
       `<span class="chip" style="${s===t.queue.stage?'border:1px solid #62d9ae;color:#62d9ae':''}">${i+1}. ${esc(s)}</span>`).join('')}</div></div>` : ''}
     ${t.action ? `<div class="box" style="border:2px solid #f2a623"><b>What you need to do</b><div class="ask">${esc(t.action.text || t.you)}</div>${t.action.links.map(u => link(u, u)).join('<br>')}</div>` : ''}
-    <div class="box"><b>Session log</b><div class="small">${esc(t.model || '')} - ${t.agents.length} agents - $${t.cost.toFixed(2)} - ${k(t.tokens)} tokens out</div>${skills(t.skills)}
+    <div class="box"><b>Session log</b><div class="small">${esc(t.model || '')} - ${t.agents.length} agents - $${t.cost.toFixed(2)} - ${k(t.tokens)} tokens out${sessusage(t)}</div>${skills(t.skills)}
       <pre data-log="session">${(logs[t.id] && logs[t.id].length ? logs[t.id] : t.events).map(esc).join('\n')}</pre></div>
     ${reports.length ? '<h2>Reviews</h2>' + reports.slice(-4).reverse().map(a => `<div class="box"><b>${esc(a.title)}</b> <span class="small">${esc(a.model)}</span><div class="ask">${esc(a.report)}</div></div>`).join('') : ''}
+    ${fixbox(t)}
     <div class="cols">${['Coding', 'Reviews', 'Helpers'].map(n => column(t, n)).join('')}</div>${past(t)}`;
+}
+function fixbox(t) {
+  const run = t.agents.filter(a => a.can_fix).at(-1);
+  if (!run) return '';
+  return `<div class="box"><b>Send fix notes</b> <span class="small">${esc(run.title)}</span>
+    <textarea data-draft="fix-${esc(run.id)}" placeholder="What the worker got wrong and must fix">${esc(drafts['fix-' + run.id] || '')}</textarea>
+    <button data-act="fix" data-id="${esc(run.id)}">Send fix notes</button></div>`;
 }
 function render(d) {
   const scrolled = {};   // a log stays where it was scrolled to; one at the bottom follows new lines
@@ -701,16 +806,21 @@ function render(d) {
     if (p.scrollHeight - p.scrollTop - p.clientHeight > 4) scrolled[p.dataset.log] = p.scrollTop; });
   money(d);
   showTools(d);
+  document.getElementById('settings').textContent = d.settings_error || '';
+  document.getElementById('newtask').innerHTML = newTask(d);
   document.getElementById('tasks').innerHTML = tasklist(d);
   const chosen = d.tasks.find(t => t.id && (t.id === location.hash.slice(1) || (t.grouped && t.agents.some(a => a.id === location.hash.slice(1)))));
   sum.textContent = `${d.tasks.filter(busy).length} working, ${d.tasks.filter(t => t.urgent).length} need you${d.blocked.length ? `, ${d.blocked.length} blocked` : ''} - $${d.today.toFixed(3)} OpenRouter today`;
   board.innerHTML = chosen ? full(chosen) : list(d);
   const redraw = () => render(JSON.parse(last));
   document.querySelectorAll('details').forEach(el => el.ontoggle = () => open.set(el.dataset.id, el.open));
+  document.querySelectorAll('[data-period]').forEach(b => b.onclick = () => { period = b.dataset.period; redraw(); });
   document.querySelectorAll('.card').forEach(el => el.onclick = ev => {
     if (!ev.target.closest('a, button') && el.dataset.task) location.hash = el.dataset.task; });
   document.querySelectorAll('[data-tag]').forEach(b => b.onclick = () => {
-    filter = b.dataset.tag || null; location.hash = ''; redraw(); });
+    filter = b.dataset.tag || null; if (!filter) kindFilter = null; location.hash = ''; redraw(); });
+  document.querySelectorAll('[data-kind]').forEach(b => b.onclick = ev => {
+    ev.stopPropagation(); kindFilter = kindFilter === b.dataset.kind ? null : b.dataset.kind; location.hash = ''; redraw(); });
   document.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => navigator.clipboard.writeText(b.dataset.copy));
   if (document.getElementById('idle')) document.getElementById('idle').onclick = () => { showIdle = !showIdle; redraw(); };
   if (document.getElementById('back')) document.getElementById('back').onclick = () => { location.hash = ''; };
@@ -723,22 +833,42 @@ function render(d) {
     await fetchLog(id);
     redraw();
   });
-  document.querySelectorAll('textarea[data-draft]').forEach(el => el.oninput = () => drafts[el.dataset.draft] = el.value);
+  document.querySelectorAll('[data-draft]').forEach(el => el.oninput = () => drafts[el.dataset.draft] = el.value);
   document.querySelectorAll('button[data-act]').forEach(b => b.onclick = async ev => {
     ev.stopPropagation();
-    const {act, id} = b.dataset, body = {id};
+    const {act, id} = b.dataset, body = {};
     if (act === 'answer') {
+      body.id = id;
       body.text = (drafts[id] || '').trim();
       if (!body.text) return alert('Write an answer first.');
+    } else if (act === 'fix') {
+      body.id = id;
+      body.notes = (drafts['fix-' + id] || '').trim();
+      if (!body.notes) return alert('Write the fix notes first.');
+    } else if (act === 'new_task') {
+      const form = b.closest('details');
+      const val = k => form.querySelector(`[data-field="${k}"]`).value.trim();
+      Object.assign(body, {repo: val('repo'), name: val('name'), title: val('title'), allowed: val('allowed'),
+        checks: val('checks'), tier: val('tier'), body: form.querySelector('[data-field="body"]').value});
+      if (!body.name || !body.title || !body.allowed) return alert('Give the task a file name, a title and the files it may change.');
+    } else {
+      body.id = id;
     }
     if (!confirm({rerun: 'Run this task again? It edits the same folder and paid models cost money.',
-      answer: 'Send this answer and continue the task? The worker goes on in the same folder and paid models cost money.'}[act]
+      answer: 'Send this answer and continue the task? The worker goes on in the same folder and paid models cost money.',
+      retry: 'Queue this task again? It goes on in the same folder if it has one, and paid models cost money.',
+      cancel: 'Cancel this task? The watcher will leave it alone.',
+      open_pr: 'Push the branch and open a pull request?',
+      fix: 'Start a worker with these fix notes? It edits the same folder and paid models cost money.',
+      new_task: 'Create this task? The watcher picks it up and paid models cost money.'}[act]
       || 'Stop this worker?')) return;
     const res = await fetch('/api/' + act, {method: 'POST', headers: {'X-Token': '__TOKEN__'}, body: JSON.stringify(body)});
     if (res.status === 403) return location.reload();      // the board restarted and has a new token
     const out = await res.json();
     if (!out.ok) return alert(out.message);
     if (act === 'answer') delete drafts[id];
+    if (act === 'fix') delete drafts['fix-' + id];
+    if (act === 'new_task') Object.keys(drafts).filter(n => n.startsWith('new-')).forEach(n => delete drafts[n]);
   });
 }
 async function fetchLog(id) {
@@ -751,8 +881,8 @@ async function tick() {
     await Promise.all([...shown.values(), ...(location.hash ? [location.hash.slice(1)] : [])].map(fetchLog));
     const now = text + JSON.stringify(logs);
     // redrawing would close the tooltip being read
-    // nor would it be kind to the answer being typed
-    if (now !== drawn && tip.hidden && !document.activeElement?.matches('textarea')) { drawn = now; last = text; render(JSON.parse(text)); }
+    // nor would it be kind to the answer or task being typed
+    if (now !== drawn && tip.hidden && !document.activeElement?.matches('textarea, input, select')) { drawn = now; last = text; render(JSON.parse(text)); }
   } catch (e) { sum.textContent = 'dashboard server not reachable'; }
   setTimeout(tick, 2000);
 }
@@ -781,6 +911,23 @@ def can_rerun(run, what):
     """Coding runs that ended badly, recorded with their task file. Reviews go through review.py instead."""
     return (what in ("failed", "stopped", "checks failed") and not is_review(run)
             and os.path.isfile(run.get("task") or "") and os.path.isdir(run["worktree"]))
+
+
+def can_fix(run, what):
+    """A finished coding run, recorded with its task file and folder, that can take the user's fix notes."""
+    return (what in ("failed", "stopped", "checks failed", "done") and not is_review(run)
+            and os.path.isfile(run.get("task") or "") and os.path.isdir(run["worktree"]))
+
+
+def start_worker(run, notes=None):
+    """Starts run_worker.py in the run's folder, as rerun and fix do; notes, when given, is the revision round."""
+    cmd = [python_exe(), os.path.join(HERE, "run_worker.py"), "--worktree", run["worktree"], "--task", run["task"],
+           "--tier", run["tier"]]
+    cmd += ["--notes", notes] if notes else []
+    cmd += [] if run.get("ponytail", True) else ["--no-ponytail"]
+    env = dict(os.environ, AGENTOPS_SESSION_ID=run.get("session") or "")   # stays under the same session
+    subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def command_line(pid):
@@ -846,21 +993,96 @@ def answer(report_id, text):
     return True, "continuing with your answer"
 
 
-def act(action, run_id, text=None):
-    """Stops or re-runs one worker run, or answers a blocked task. Returns (ok, message). The id is only compared,
-    never used as a path."""
+def new_task(repos, repo, name, title, allowed, checks, tier, body):
+    """Writes a todo task file for the watcher: a repository named in `repos` only, a safe file name only,
+    under that repository's tasks folder (created when missing). Returns (ok, message)."""
+    entry = (repos or {}).get(repo)
+    if entry is None:
+        return False, "unknown repository"
+    folder, root = entry["path"], entry["tasks"]
+    if not os.path.isdir(folder):
+        return False, "that repository folder is missing"
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", name or ""):
+        return False, "the file name may only use letters, numbers, _ and -"
+    path = os.path.join(root, name + ".md")
+    if os.path.exists(path):
+        return False, "a task with that name already exists"
+    line = lambda v: " ".join(str(v or "").split())[:300]      # keeps one header line per field
+    if not line(title) or not line(allowed):
+        return False, "give the task a title and the files it may change"      # with no `allowed` it can never pass the gate
+    if any("---" in line(v) for v in (title, allowed, checks, tier)):
+        return False, "--- ends the header of a task file: leave it out of the title, files, checks and tier"
+    try:
+        os.makedirs(root, exist_ok=True)
+        with open(path, "x", encoding="utf-8", newline="") as f:
+            f.write("---\n" + "".join(
+                f"{k}: {v}\n" for k, v in (("title", line(title)), ("allowed", line(allowed)),
+                                           ("checks", line(checks)), ("tier", line(tier) or "cheap"),
+                                           ("status", "todo"), ("from", "dashboard")) if v)
+                    + "---\n\n" + (body or "").strip() + "\n")
+    except FileExistsError:
+        return False, "a task with that name already exists"
+    except OSError as exc:
+        return False, f"could not write the task: {exc}"
+    return True, "created " + name + ".md" + ("" if watcher_running() else
+                                              " (no watcher is running: start python loop.py --watch)")
+
+
+def act(action, run_id, text=None, **fields):
+    """Stops or re-runs one worker run, answers a blocked task, or works the Tasks panel and New task form.
+    Returns (ok, message). Ids are only compared against ids the server lists itself, never used as a path."""
     if action == "answer":
         return answer(run_id, text)
+    if action in ("retry", "cancel"):
+        path = task_paths(config.load().get("repos")).get(run_id)
+        if not path:
+            return False, "no such task"
+        status = load_task(path)["status"]
+        if action == "retry":
+            if status not in ("blocked", "cancelled"):
+                return False, "only a blocked or cancelled task can be retried"
+            set_status(path, "todo", reason=None)
+            return True, "queued for the watcher" + ("" if watcher_running() else
+                                                      " (no watcher is running: start python loop.py --watch)")
+        if status != "todo":
+            return False, "only a todo task can be cancelled"
+        set_status(path, "cancelled")
+        return True, "cancelled"
+    if action == "new_task":
+        return new_task(config.load().get("repos"), *(str(fields.get(k) or "") for k in
+                        ("repo", "name", "title", "allowed", "checks", "tier", "body")))
     logs = {os.path.basename(p)[:-len(".jsonl")]: p for p in glob.glob(os.path.join(HERE, "logs", "*.jsonl"))}
     path = logs.get(run_id)
     if not path:
         return False, "no such run"
     run = parse(path)
     what = stage(run, time.time() - os.path.getmtime(path))
+    if action == "open_pr":
+        if not os.path.isfile(open_pr._marker(run["worktree"])):
+            return False, "this run was not marked ready"
+        try:
+            return True, open_pr.open_pr(run["worktree"])
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            return False, f"no pull request: {exc}"
+    if action == "fix":
+        if not can_fix(run, what):
+            return False, "that run can't take fix notes"
+        notes = str(fields.get("notes") or "").strip()
+        if not notes:
+            return False, "write the fix notes first"
+        if len(notes) > 8000:
+            return False, "keep the notes under 8,000 characters"
+        if busy_folder(run["worktree"], logs.values()):
+            return False, "a worker is already running in that folder"
+        notes_path = os.path.join(HERE, "logs", f"notes-{run_id}-{dt.datetime.now():%Y%m%d-%H%M%S}.md")
+        with open(notes_path, "w", encoding="utf-8") as f:
+            f.write(notes + "\n")
+        start_worker(run, notes_path)
+        return True, "started"
     if action == "stop":
         if what not in LIVE_STAGES or not run.get("pid"):
             return False, "that run is not running"
-        if not re.search(r"(?:^|[\s\\/\"])(?:run_worker|ask)\.py(?:[\s\"]|$)", command_line(run["pid"])):      # the number may belong to another program by now
+        if not re.search(r"(?:^|[\s\\/\"])(?:run_worker|ask|learn)\.py(?:[\s\"]|$)", command_line(run["pid"])):      # the number may belong to another program by now
             return False, "its process is already gone"
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(run["pid"]))], capture_output=True, check=False,
@@ -875,13 +1097,7 @@ def act(action, run_id, text=None):
             return False, "that run can't be re-run"
         if busy_folder(run["worktree"], logs.values()):
             return False, "a worker is already running in that folder"
-        cmd = [python_exe(), os.path.join(HERE, "run_worker.py"), "--worktree", run["worktree"], "--task", run["task"],
-               "--tier", run["tier"]]
-        cmd += ["--notes", run["notes"]] if run.get("notes") and os.path.isfile(run["notes"]) else []
-        cmd += [] if run.get("ponytail", True) else ["--no-ponytail"]
-        env = dict(os.environ, AGENTOPS_SESSION_ID=run.get("session") or "")   # stays under the same session
-        subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        start_worker(run, run.get("notes") if run.get("notes") and os.path.isfile(run["notes"]) else None)
         return True, "started"
     return False, "unknown action"
 
@@ -954,7 +1170,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             data = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 40000)))
             text = data.get("text")
-            ok, message = act(self.path.removeprefix("/api/"), str(data["id"]), None if text is None else str(text))
+            fields = {k: data[k] for k in ("notes", "repo", "name", "title", "allowed", "checks", "tier", "body")
+                      if k in data}
+            ok, message = act(self.path.removeprefix("/api/"), str(data.get("id", "")),
+                              None if text is None else str(text), **fields)
         except (ValueError, KeyError, TypeError):
             return self.send_error(400)
         body = json.dumps({"ok": ok, "message": message}).encode()

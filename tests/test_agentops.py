@@ -41,7 +41,7 @@ def test_each_provider_config_loads(machine, provider):
     os.makedirs(os.path.dirname(config.PATH))
     with open(config.PATH, "w", encoding="utf-8") as f:
         f.write(agentops.minimal_config(provider, {"app": "C:/code/app"}))
-    assert config.load()["repos"] == {"app": "C:/code/app"}
+    assert config.load()["repos"]["app"]["path"] == os.path.abspath("C:/code/app")
 
 
 def test_copilot_config_is_copilot_only(machine):
@@ -139,7 +139,7 @@ def test_connect_all_takes_only_installed_harnesses(tmp_path, monkeypatch):
 
 def test_windows_backslash_repo_path_loads(machine):
     assert agentops.init("copilot", {"app": "C:\\code\\new\\app"}) == 0
-    assert config.load()["repos"] == {"app": "C:/code/new/app"}
+    assert config.load()["repos"]["app"]["path"] == os.path.abspath("C:/code/new/app")
 
 
 def test_init_on_kept_config_does_not_demand_copilot_only(machine, capsys):

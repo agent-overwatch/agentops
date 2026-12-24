@@ -11,6 +11,12 @@ When a session runs workers in several folders at the same time, a git-style bra
 breathing yellow while it is still being coded, reviewed or fixed, with what it does (its task title), cost and fix rounds beside it.
 
 Running workers have a Stop button, failed coding runs a Re-run button (same task, tier and folder; asks first).
+A finished coding run also takes fix notes: type them in its detail view and press **Send fix notes**. A run that
+`loop.py` marked ready shows **Open PR** (asks first). The Tasks panel has **Retry** on a blocked or cancelled task and
+**Cancel** on a waiting one; both only rewrite the task file, and the watcher does the rest. The **New task** form writes
+a task file for a repository named in `repos:` (asks first).
+
+Every agent box and session row carries a small badge for the kind of work (DEV, INVESTIGATE, SUPPORT, LEARN, UNKNOWN, or another task type's name); click one to show only sessions of that kind, click it again or "show all" to clear.
 
 **Needs your answer.** A task `loop.py` blocked (the newest report of each task, last 3 days, worktree still there)
 shows at the top with the reviewer's `QUESTION:` lines and why it stopped. Type an answer and press **Answer and
@@ -18,7 +24,7 @@ continue**: it is saved to `logs/answer-<report>.md` with the findings and `loop
 folder (asks first; one answer per report). A new block shows up again, with a desktop notification. This reaches
 AgentOps tasks only, not a Claude Code session you have open.
 
-The Costs panel totals spend per model; the daily warning is $2.50 (`AGENTOPS_DAILY_BUDGET` changes it).
+The Usage panel totals calls, tokens and money per role and model for today, 7 and 30 days; the daily warning is $2.50 (`AGENTOPS_DAILY_BUDGET` changes it).
 
 To start it now and at every sign-in: `.\autostart.ps1` (undo with `.\autostart.ps1 -Remove`, which leaves the
 running copy until you sign out). Tests: `python -m pytest -q tests`.
