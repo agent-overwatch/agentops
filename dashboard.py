@@ -17,6 +17,7 @@ import config
 import hosts
 import mcp_tools
 import open_pr
+import plan
 import usage
 from adapters import claude_code, opencode
 from adapters.claude_code import TAILS, your_move
@@ -366,7 +367,7 @@ def taskfiles(repos):
             continue
         repo, _, name = task_id.partition("/")
         out.append({"repo": repo, "name": name,
-                    "title": task["title"], "status": task["status"], "from": task["from"],
+                    "title": task["title"], "type": task["type"], "after": task["after"], "status": task["status"], "from": task["from"],
                     "reason": task["reason"], "result": task["result"] if _inside_logs(task["result"]) else "",
                     "mtime": when})         # the page groups "done today" by it
     return out
@@ -509,13 +510,14 @@ def read_state(hours):
         panels[name] = {"rows": rows, "total": usage.totals(rows)}
     try:
         cfg = config.load()
-        repos, settings_error = cfg.get("repos"), ""
+        repos, settings_error = cfg.get("repos"), "\n".join(cfg.get("warnings", []))
+        types = ["development", *cfg.get("task_types", {})]
         mcp = mcp_tools.view(cfg)
     except Exception as e:              # noqa: BLE001 - a broken settings file must not blank the board
-        repos, settings_error, mcp = {}, str(e), []
+        repos, settings_error, mcp, types = {}, str(e), [], ["development"]
     return {"tasks": [dict(v, id=k) for k, v in order], "today": spent, "budget": BUDGET, "workers": workers,
             "claude": claude, "usage": panels, "mcp": mcp, "blocked": blocked_tasks(), "taskfiles": taskfiles(repos),
-            "settings_error": settings_error, "repos": list(repos or {})}
+            "settings_error": settings_error, "repos": list(repos or {}), "types": types}
 
 
 PAGE = r"""<!doctype html><meta charset="utf-8"><title>agentops</title><meta name="viewport" content="width=device-width">
@@ -655,20 +657,23 @@ function showTools(d) {
     <table><tr><th>Server</th><th>Allowed</th><th>Tool</th></tr>${rows || '<tr><td colspan="3" class="dim">No MCP servers registered.</td></tr>'}</table></details>`;
 }
 function tasklist(d) {
-  const groups = {running: [], todo: [], blocked: [], done: [], cancelled: []};
+  const groups = {planned: [], running: [], todo: [], blocked: [], done: [], cancelled: []};
   const today = new Date().toDateString();
   for (const t of d.taskfiles) {
     if (t.status === 'done') { if (new Date(t.mtime * 1000).toDateString() === today) groups.done.push(t); }
-    else if (groups[t.status]) groups[t.status].push(t);
+    else if (groups[t.status === 'diagnosing' ? 'running' : t.status]) groups[t.status === 'diagnosing' ? 'running' : t.status].push(t);
   }
-  const body = ['running', 'todo', 'blocked', 'done', 'cancelled'].filter(s => groups[s].length).map(s =>
+  const plans = new Set(), folder = t => t.repo + '/' + t.name.split('/').slice(0, -1).join('/');
+  const first = t => !plans.has(folder(t)) && plans.add(folder(t));         // one Start button per plan
+  const body = ['planned', 'running', 'todo', 'blocked', 'done', 'cancelled'].filter(s => groups[s].length).map(s =>
     `<div class="col"><h3>${s[0].toUpperCase() + s.slice(1)} (${groups[s].length})</h3>` +
     groups[s].map(t => `<div class="box"><b>${esc(t.title)}</b> <span class="tag ${esc(t.status)}">${esc(t.status)}</span>
-      <div class="small">${esc(t.repo)}/${esc(t.name)}${t.from ? ' - from ' + esc(t.from) : ''}</div>
+      <div class="small">${t.type === 'development' ? '' : esc(t.type) + ' - '}${esc(t.repo)}/${esc(t.name)}${t.after.length ? ' - after ' + esc(t.after.join(', ')) : ''}${t.from ? ' - from ' + esc(t.from) : ''}</div>
       ${t.reason ? `<div class="small">${esc(t.reason)}</div>` : ''}
       ${t.result ? `<div class="small">${esc(t.result)}</div>` : ''}
       ${t.status === 'blocked' || t.status === 'cancelled' ? `<button data-act="retry" data-id="${esc(t.repo + '/' + t.name)}">Retry</button>` : ''}
-      ${t.status === 'todo' ? `<button data-act="cancel" data-id="${esc(t.repo + '/' + t.name)}">Cancel</button>` : ''}</div>`).join('') + '</div>').join('');
+      ${t.status === 'planned' && first(t) ? `<button data-act="start" data-id="${esc(t.repo + '/' + t.name)}">Start plan</button>` : ''}
+      ${t.status === 'todo' || t.status === 'planned' ? `<button data-act="cancel" data-id="${esc(t.repo + '/' + t.name)}">Cancel</button>` : ''}</div>`).join('') + '</div>').join('');
   return `<details data-id="tasks" ${open.get('tasks') ? 'open' : ''}><summary>Tasks (${d.taskfiles.length})</summary>
     ${body ? `<div class="cols">${body}</div>` : '<div class="small">No task files.</div>'}</details>`;
 }
@@ -680,7 +685,8 @@ function newTask(d) {
     <select data-field="repo" data-draft="new-repo">${d.repos.map(r => `<option ${drafts['new-repo'] === r ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select>
     ${field('name', 'file name (letters, digits, _ and -)')}
     ${field('title', 'title')}
-    ${field('allowed', 'allowed globs, e.g. dashboard.py, tests/*')}
+    <select data-field="type" data-draft="new-type">${d.types.map(t => `<option ${drafts['new-type'] === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+    ${field('allowed', 'development only: files it may change, e.g. dashboard.py, tests/*')}
     ${field('checks', 'checks, e.g. python -m pytest -q tests | python -m ruff check .')}
     ${field('tier', 'tier', 'cheap')}
     <textarea data-field="body" data-draft="new-body" placeholder="instructions for the worker">${was('body')}</textarea>
@@ -849,14 +855,15 @@ function render(d) {
       const form = b.closest('details');
       const val = k => form.querySelector(`[data-field="${k}"]`).value.trim();
       Object.assign(body, {repo: val('repo'), name: val('name'), title: val('title'), allowed: val('allowed'),
-        checks: val('checks'), tier: val('tier'), body: form.querySelector('[data-field="body"]').value});
-      if (!body.name || !body.title || !body.allowed) return alert('Give the task a file name, a title and the files it may change.');
+        checks: val('checks'), tier: val('tier'), type: val('type'), body: form.querySelector('[data-field="body"]').value});
+      if (!body.name || !body.title || (body.type === 'development' && !body.allowed)) return alert('Give the task a file name, a title and the files it may change.');
     } else {
       body.id = id;
     }
     if (!confirm({rerun: 'Run this task again? It edits the same folder and paid models cost money.',
       answer: 'Send this answer and continue the task? The worker goes on in the same folder and paid models cost money.',
       retry: 'Queue this task again? It goes on in the same folder if it has one, and paid models cost money.',
+      start: 'Start every task of this plan? The watcher picks them up and paid models cost money.',
       cancel: 'Cancel this task? The watcher will leave it alone.',
       open_pr: 'Push the branch and open a pull request?',
       fix: 'Start a worker with these fix notes? It edits the same folder and paid models cost money.',
@@ -993,7 +1000,11 @@ def answer(report_id, text):
     return True, "continuing with your answer"
 
 
-def new_task(repos, repo, name, title, allowed, checks, tier, body):
+def task_kinds():
+    return ["development", *config.load()["task_types"]]
+
+
+def new_task(repos, repo, name, title, allowed, checks, tier, body, kind="development"):
     """Writes a todo task file for the watcher: a repository named in `repos` only, a safe file name only,
     under that repository's tasks folder (created when missing). Returns (ok, message)."""
     entry = (repos or {}).get(repo)
@@ -1008,7 +1019,9 @@ def new_task(repos, repo, name, title, allowed, checks, tier, body):
     if os.path.exists(path):
         return False, "a task with that name already exists"
     line = lambda v: " ".join(str(v or "").split())[:300]      # keeps one header line per field
-    if not line(title) or not line(allowed):
+    if kind not in task_kinds():
+        return False, "unknown task type"
+    if not line(title) or (kind == "development" and not line(allowed)):
         return False, "give the task a title and the files it may change"      # with no `allowed` it can never pass the gate
     if any("---" in line(v) for v in (title, allowed, checks, tier)):
         return False, "--- ends the header of a task file: leave it out of the title, files, checks and tier"
@@ -1016,7 +1029,8 @@ def new_task(repos, repo, name, title, allowed, checks, tier, body):
         os.makedirs(root, exist_ok=True)
         with open(path, "x", encoding="utf-8", newline="") as f:
             f.write("---\n" + "".join(
-                f"{k}: {v}\n" for k, v in (("title", line(title)), ("allowed", line(allowed)),
+                f"{k}: {v}\n" for k, v in (("title", line(title)), ("type", "" if kind == "development" else kind),
+                                           ("allowed", line(allowed)),
                                            ("checks", line(checks)), ("tier", line(tier) or "cheap"),
                                            ("status", "todo"), ("from", "dashboard")) if v)
                     + "---\n\n" + (body or "").strip() + "\n")
@@ -1033,7 +1047,7 @@ def act(action, run_id, text=None, **fields):
     Returns (ok, message). Ids are only compared against ids the server lists itself, never used as a path."""
     if action == "answer":
         return answer(run_id, text)
-    if action in ("retry", "cancel"):
+    if action in ("retry", "cancel", "start"):
         path = task_paths(config.load().get("repos")).get(run_id)
         if not path:
             return False, "no such task"
@@ -1044,13 +1058,20 @@ def act(action, run_id, text=None, **fields):
             set_status(path, "todo", reason=None)
             return True, "queued for the watcher" + ("" if watcher_running() else
                                                       " (no watcher is running: start python loop.py --watch)")
-        if status != "todo":
-            return False, "only a todo task can be cancelled"
+        if action == "start":
+            count = plan.start(os.path.dirname(path)) if status == "planned" else 0
+            if not count:
+                return False, "only a planned task can be started"
+            return True, f"{count} tasks queued for the watcher" + ("" if watcher_running() else
+                                                                   " (no watcher is running: start python loop.py --watch)")
+        if status not in ("todo", "planned"):
+            return False, "only a planned or todo task can be cancelled"
         set_status(path, "cancelled")
         return True, "cancelled"
     if action == "new_task":
         return new_task(config.load().get("repos"), *(str(fields.get(k) or "") for k in
-                        ("repo", "name", "title", "allowed", "checks", "tier", "body")))
+                        ("repo", "name", "title", "allowed", "checks", "tier", "body")),
+                        kind=str(fields.get("type") or "development"))
     logs = {os.path.basename(p)[:-len(".jsonl")]: p for p in glob.glob(os.path.join(HERE, "logs", "*.jsonl"))}
     path = logs.get(run_id)
     if not path:
@@ -1170,7 +1191,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             data = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 40000)))
             text = data.get("text")
-            fields = {k: data[k] for k in ("notes", "repo", "name", "title", "allowed", "checks", "tier", "body")
+            fields = {k: data[k] for k in ("notes", "repo", "name", "title", "allowed", "checks", "tier", "type", "body")
                       if k in data}
             ok, message = act(self.path.removeprefix("/api/"), str(data.get("id", "")),
                               None if text is None else str(text), **fields)

@@ -128,6 +128,8 @@ def publish(worktree, task, verdict_text):
     leaves the task ready: the commit is on its branch."""
     try:
         open_pr.mark_ready(worktree, task, verdict_text)
+        if not task.get("pull_request", True):
+            return " (one part of a plan: the pull request comes from its last task)"
         if config.load()["pull_requests"] != "auto":
             return f" (to open the pull request: python open_pr.py --worktree {worktree})"
         return f"; pull request: {open_pr.open_pr(worktree)}"

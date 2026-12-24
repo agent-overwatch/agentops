@@ -15,10 +15,15 @@
     ---
     (the instructions for the worker, in markdown)
 
+`type`: `development` (the default), a type that reads and answers (`investigation`, `support` or one from the
+settings; ask.py runs it), or `join`, which merges the branches of the `after` tasks and tests the result.
+`after`: tasks in the same folder that must be done first. A coding task then starts with their code, and any task gets
+what the questions among them found.
 `allowed` / `forbidden`: comma-separated globs relative to the worktree. `checks`: commands separated by " | ". `finish` (optional): commands
 run before the checks and the commit, for things like a version bump.
-`status` (`todo`, `running`, `done`, `blocked`, `cancelled`) is what the watcher picks up; the watcher writes
-`result`, `reason` and `pid`. A file with no `status` is never picked up. `resume: <notes file>` (written by the
+`pull_request: no` keeps `pull_requests: auto` from opening one for a part of a larger plan.
+`status` (`planned`, `todo`, `running`, `diagnosing`, `done`, `blocked`, `cancelled`) is what the watcher picks up; the watcher writes
+`result`, `reason` and `pid`. A file that says `planned`, or has no `status`, is never picked up. `resume: <notes file>` (written by the
 dashboard's answer box) makes the watcher go on in the task's existing worktree with those notes.
 """
 import os
@@ -50,6 +55,7 @@ def load_task(path):
         "status": head.get("status", ""),
         "base": head.get("base", ""),
         "after": split(head.get("after", "")),
+        "pull_request": head.get("pull_request", "").lower() != "no",
         "from": head.get("from", ""),
         "result": head.get("result", ""),
         "reason": head.get("reason", ""),

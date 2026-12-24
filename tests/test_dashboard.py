@@ -318,7 +318,8 @@ def test_taskfiles_lists_only_files_with_a_status_and_drops_foreign_results(tmp_
     (folder / "c.md").write_text(f"---\ntitle: C\nstatus: blocked\nreason: boom\nresult: {outside}\n---\nbody\n",
                                  encoding="utf-8")
     (folder / "d.md").write_text(f"---\ntitle: D\nstatus: done\nresult: {inside}\n---\nbody\n", encoding="utf-8")
-    monkeypatch.setattr(dashboard.config, "load", lambda: {"repos": {"r": {"path": str(repo), "tasks": str(repo / "tasks")}}})
+    monkeypatch.setattr(dashboard.config, "load", lambda: {"repos": {"r": {"path": str(repo), "tasks": str(repo / "tasks")}},
+                                                           "task_types": {"investigation": {}}})
     files = {t["name"]: t for t in dashboard.state(24)["taskfiles"]}
     assert list(files) == ["agentops/a", "agentops/c", "agentops/d"]
     assert files["agentops/a"]["from"] == "s1"
@@ -546,7 +547,8 @@ def test_page_names_both_filters_when_both_are_on():
 def task_repo(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    monkeypatch.setattr(dashboard.config, "load", lambda: {"repos": {"r": {"path": str(repo), "tasks": str(repo / "tasks")}}})
+    monkeypatch.setattr(dashboard.config, "load", lambda: {"repos": {"r": {"path": str(repo), "tasks": str(repo / "tasks")}},
+                                                           "task_types": {"investigation": {}}})
     return repo
 
 
@@ -590,6 +592,26 @@ def test_new_task_writes_a_todo_file_and_refuses_bad_input(tmp_path, monkeypatch
     assert dashboard.act("new_task", "", **dict(fields, name="x", allowed=" "))[0] is False       # could never pass the gate
     assert dashboard.act("new_task", "", **dict(fields, name="x", title="Fix the --- line"))[0] is False
     assert not (tmp_path / "escape.md").exists() and not (repo / "tasks" / "x.md").exists()
+
+
+def test_new_task_can_be_a_question_without_files(tmp_path, monkeypatch):
+    repo = task_repo(tmp_path, monkeypatch)
+    ok, message = dashboard.act("new_task", "", repo="r", name="why", title="Why?", type="investigation", body="Find out.")
+    assert ok, message
+    assert dashboard.load_task(str(repo / "tasks" / "why.md"))["type"] == "investigation"
+    assert dashboard.act("new_task", "", repo="r", name="y", title="Y", type="nonsense", body="")[0] is False
+
+
+def test_a_plan_is_started_as_a_whole(tmp_path, monkeypatch):
+    repo = task_repo(tmp_path, monkeypatch)
+    folder = repo / "tasks" / "export"
+    folder.mkdir(parents=True)
+    for name in ("export-a", "export-b"):
+        (folder / f"{name}.md").write_text(f"---\ntitle: {name}\nstatus: planned\n---\nx\n", encoding="utf-8")
+    ok, message = dashboard.act("start", "r/export/export-a")
+    assert ok and message.startswith("2 tasks queued")
+    assert [dashboard.load_task(str(folder / f"export-{x}.md"))["status"] for x in "ab"] == ["todo", "todo"]
+    assert dashboard.act("start", "r/export/export-a")[0] is False
 
 
 def test_open_pr_needs_a_ready_marker(tmp_path, monkeypatch):
