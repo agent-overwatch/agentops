@@ -8,6 +8,7 @@ Records go to logs/usage.jsonl, one JSON line each. Prices are USD per 1M tokens
 hand) and models.json (OpenRouter `prices`, [input, output]); nothing fetches them, so a price change is a file edit.
 """
 import argparse
+import datetime as dt
 import json
 import os
 import re
@@ -128,6 +129,12 @@ def read(path=None):
 def within(records, days, now=None):
     cutoff = (now or time.time()) - days * 86400
     return [r for r in records if float(r.get("ts") or 0) >= cutoff]
+
+
+def spent_today(path=None):
+    """Dollars OpenRouter charged since midnight, by its own numbers."""
+    midnight = dt.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    return sum(float(r.get("reported_cost") or 0) for r in read(path) if float(r.get("ts") or 0) >= midnight)
 
 
 def planner(tasks):

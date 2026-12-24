@@ -25,7 +25,7 @@ from taskfile import load_task, set_status
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = 8777
-BUDGET = float(os.environ.get("AGENTOPS_DAILY_BUDGET") or config.load()["budget"])   # OpenRouter dollars per day
+BUDGET = config.load()["budget"]   # OpenRouter dollars per day
 CACHE = {}   # log path -> ((mtime, size), run)
 TOKEN = secrets.token_urlsafe(24)   # only the page this server sends out can stop or start workers
 LIVE_STAGES = ("coding", "answering", "reviewing", "checks", "handing over")

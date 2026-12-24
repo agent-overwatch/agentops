@@ -67,6 +67,21 @@ def matches(path, globs):
     return any(fnmatch.fnmatch(path, g) or path.startswith(g.rstrip("*")) and g.endswith("/*") for g in globs)
 
 
+def overlap(one, other):
+    """True when some file could match both lists of globs. It may say True for two that never meet, not the reverse."""
+    def meet(a, b):
+        cut = lambda g: re.split(r"[*?\[]", g, maxsplit=1)[0]
+        if cut(a) == a or cut(b) == b:                        # at least one is a plain file name
+            return matches(a, [b]) or matches(b, [a])
+        if not (cut(a).startswith(cut(b)) or cut(b).startswith(cut(a))):
+            return False
+        if a.endswith("/*") or b.endswith("/*"):
+            return True
+        end_a, end_b = (re.split(r"[*?\]]", g)[-1] for g in (a, b))
+        return end_a.endswith(end_b) or end_b.endswith(end_a)
+    return any(meet(a, b) for a in one for b in other)
+
+
 def added_lines(worktree, files):
     out = []
     diff = git(worktree, "diff", "--unified=0", "HEAD", "--", *files) if files else ""

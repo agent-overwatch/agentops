@@ -37,6 +37,7 @@ def load_task(path):
     split = lambda s, sep=",": [x.strip() for x in s.split(sep) if x.strip()]
     return {
         "title": head.get("title", path),
+        "type": head.get("type", "") or "development",
         "allowed": split(head.get("allowed", "")),
         "forbidden": split(head.get("forbidden", "")),
         "checks": split(head.get("checks", ""), " | "),

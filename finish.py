@@ -12,12 +12,9 @@ def _git(worktree, *args):
                           errors="replace", env=gate.safe_env())
 
 
-def finish(worktree: str, title: str, checks: list[str], prepare: list[str] = ()) -> tuple[bool, str]:
-    """`prepare` commands (version bumps, release builds) run first and may change files."""
-    if not gate.changed_files(worktree):
-        return False, "nothing to commit"
-
-    for cmd in [*prepare, *checks]:
+def run_checks(worktree, commands):
+    """(True, "") or (False, the command that failed and the end of what it printed)."""
+    for cmd in commands:
         try:
             r = subprocess.run(cmd, shell=True, cwd=worktree, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=900, env=gate.safe_env())
@@ -25,6 +22,17 @@ def finish(worktree: str, title: str, checks: list[str], prepare: list[str] = ()
             return False, cmd + "\ntimed out after 900 s"
         if r.returncode != 0:
             return False, cmd + "\n" + _tail(r.stdout + r.stderr)
+    return True, ""
+
+
+def finish(worktree: str, title: str, checks: list[str], prepare: list[str] = ()) -> tuple[bool, str]:
+    """`prepare` commands (version bumps, release builds) run first and may change files."""
+    if not gate.changed_files(worktree):
+        return False, "nothing to commit"
+
+    ok, detail = run_checks(worktree, [*prepare, *checks])
+    if not ok:
+        return False, detail
 
     files = gate.changed_files(worktree)
     if not files:

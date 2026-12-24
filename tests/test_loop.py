@@ -166,7 +166,7 @@ def test_empty_or_crashed_review_blocks(env, review):
     assert len(reports(env)) == 1
 
 
-@pytest.mark.parametrize("answer", ["VERDICT: FAIL\nmissing tests", "looks good to me",
+@pytest.mark.parametrize("answer", ["VERDICT: FAIL\nQUESTION: which one?", "looks good to me",
                                     "Summary\nVERDICT: PASS"])
 def test_verdict_without_pass_line_blocks(env, answer):
     rec = calls()
@@ -635,7 +635,7 @@ def test_exit_zero_marks_done_and_records_the_report(tmp_path, monkeypatch):
 
 def test_exit_one_marks_blocked_with_the_first_line_of_the_message(tmp_path, monkeypatch):
     monkeypatch.setattr(loop, "LOGS", str(tmp_path / "logs"))
-    monkeypatch.setattr(loop.config, "load", lambda: {"unblock_attempts": 0})
+    limits(monkeypatch, unblock_attempts=0)
     repo = watch_repo(tmp_path)
     path = put(repo, "b.md", "---\ntitle: B\nstatus: todo\n---\nbody\n")
     children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner([]))
@@ -697,6 +697,268 @@ def test_an_answered_task_resumes_once(tmp_path, monkeypatch):
     assert "resume:" not in path.read_text(encoding="utf-8")
 
 
+def fails_then_passes(rec, *answers):
+    left = list(answers)
+
+    def verdict(worktree, task, model):
+        rec["verdict"].append(worktree)
+        return left.pop(0) if left else "VERDICT: PASS"
+    return verdict
+
+
+def limits(monkeypatch, **changes):
+    real = config.load
+
+    def load(*a):
+        cfg = real(*a)
+        cfg["limits"] = {**cfg["limits"], **changes.get("limits", {})}
+        cfg.update({k: v for k, v in changes.items() if k != "limits"})
+        return cfg
+    monkeypatch.setattr(config, "load", load)
+
+
+def test_a_failed_verdict_goes_back_to_the_worker(env):
+    rec = calls()
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker_ok(rec), review_text(rec, "NO FINDINGS"),
+                                    fails_then_passes(rec, "VERDICT: FAIL\nno test for the empty list"))
+    assert status == "ready", message
+    assert len(rec["worker"]) == 2 and len(rec["verdict"]) == 2
+    assert "no test for the empty list" in Path(rec["worker"][1][3]).read_text(encoding="utf-8")
+    assert "worker rounds: 2 (cheap, cheap)" in reports(env)[0].read_text(encoding="utf-8")
+
+
+def test_later_fix_rounds_move_up_a_tier_and_stop_at_the_limit(env, monkeypatch):
+    limits(monkeypatch, limits={"fix_rounds": 2}, escalate=True)
+    rec = calls()
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker_ok(rec), review_text(rec, "NO FINDINGS"),
+                                    verdict_text(rec, "VERDICT: FAIL\nstill wrong"))
+    assert status == "blocked" and message.startswith("verdict:")
+    assert [w[2] for w in rec["worker"]] == ["cheap", "cheap", "strong"]
+    limits(monkeypatch, escalate=False)
+    assert loop._next_tier(config.load(), "cheap") == "cheap"
+
+
+def test_a_question_for_the_user_is_not_sent_to_the_worker(env):
+    rec = calls()
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker_ok(rec), review_text(rec, "NO FINDINGS"),
+                                    verdict_text(rec, "VERDICT: FAIL\nQUESTION: should old links keep working?"))
+    assert status == "blocked" and len(rec["worker"]) == 1
+
+
+def test_a_failed_check_goes_back_with_what_it_printed(env, monkeypatch):
+    task = Path(env["task"])
+    check = f'"{sys.executable}" -c "import os,sys;print(\'boom 42\');sys.exit(not os.path.exists(\'fixed.txt\'))"'
+    task.write_text(TASK.replace("checks:", f"checks: {check}"), encoding="utf-8")
+    rec = calls()
+
+    def worker(folder, task_path, tier, notes):
+        rec["worker"].append(notes)
+        Path(folder, "fixed.txt" if notes else "worker.txt").write_text("x\n", encoding="utf-8")
+        return True, "done"
+
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker, review_text(rec, "NO FINDINGS"),
+                                    verdict_text(rec, "VERDICT: PASS"))
+    assert status == "ready", message
+    assert len(rec["worker"]) == 2 and "boom 42" in Path(rec["worker"][1]).read_text(encoding="utf-8")
+
+
+def test_the_budget_can_stop_a_run(env, monkeypatch):
+    limits(monkeypatch, limits={"stop_at_budget": True}, budget=1.0)
+    monkeypatch.setattr(loop.usage, "spent_today", lambda: 1.25)
+    rec = calls()
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker_ok(rec), review_text(rec, "NO FINDINGS"),
+                                    verdict_text(rec, "VERDICT: PASS"))
+    assert status == "blocked" and message.startswith("budget: $1.25 of $1.00") and rec["worker"] == []
+
+
+def test_retry_goes_on_in_the_same_worktree_with_why_it_stopped(env, monkeypatch):
+    limits(monkeypatch, limits={"fix_rounds": 0})
+    rec = calls()
+    run = lambda verdict: loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker_ok(rec),
+                                        review_text(rec, "NO FINDINGS"), verdict, retry=True)
+    assert run(verdict_text(rec, "VERDICT: FAIL\nthe total is off by one"))[0] == "blocked"      # nothing there yet: fresh
+    assert rec["worker"][0][3] is None
+    status, message = run(verdict_text(rec, "VERDICT: PASS"))
+    assert status == "ready", message
+    assert "off by one" in Path(rec["worker"][1][3]).read_text(encoding="utf-8")
+
+
+def test_retry_leaves_the_worktree_of_another_task_alone(env, tmp_path):
+    rec = calls()
+    args = ("cheap", "opus", worker_ok(rec), review_text(rec, "NO FINDINGS"), verdict_text(rec, "VERDICT: PASS"))
+    assert loop.run_loop(env["repo"], env["task"], *args)[0] == "ready"
+    other = tmp_path / "other" / f"{SLUG}.md"
+    other.parent.mkdir()
+    other.write_text(TASK, encoding="utf-8")
+    status, message = loop.run_loop(env["repo"], str(other), *args, retry=True)
+    assert status == "blocked" and "belongs to" in message and len(rec["worker"]) == 1
+
+
+def committed(env, name, file, text):
+    """A finished earlier task: its file says done and its branch holds the change."""
+    repo = env["repo"]
+    git(repo, "checkout", "-q", "-b", f"factory/{name}", "origin/main")
+    Path(repo, file).write_text(text, encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", name)
+    git(repo, "checkout", "-q", "main")
+    (env["tmp"] / f"{name}.md").write_text(f"---\ntitle: {name}\nallowed: {file}\nstatus: done\n---\nx\n", encoding="utf-8")
+
+
+def test_a_later_task_starts_with_the_earlier_tasks_changes(env, monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(loop, "LOGS", str(env["logs"]))
+    committed(env, "first", "one.txt", "1\n")
+    Path(env["task"]).write_text(TASK.replace("tier:", "after: first\ntier:"), encoding="utf-8")
+    rec, seen = calls(), []
+
+    def worker(folder, *rest):
+        seen.append(Path(folder, "one.txt").exists())
+        return worker_ok(rec)(folder, *rest)
+
+    def verdict(folder, task, model):
+        seen.append(git(folder, "diff", "--name-only", loop.START + "...HEAD").stdout.split())
+        return "VERDICT: PASS"
+
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker, review_text(rec, "NO FINDINGS"), verdict)
+    assert status == "ready", message
+    assert seen == [True, ["worker.txt"]]               # the review looks at this task's own change only
+
+
+def test_an_unfinished_earlier_task_blocks(env):
+    (env["tmp"] / "first.md").write_text("---\ntitle: f\nstatus: blocked\n---\nx\n", encoding="utf-8")
+    Path(env["task"]).write_text(TASK.replace("tier:", "after: first\ntier:"), encoding="utf-8")
+    rec = calls()
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker_ok(rec), review_text(rec, "NO FINDINGS"),
+                                    verdict_text(rec, "VERDICT: PASS"))
+    assert (status, message) == ("blocked", "after: first is blocked, not done")
+
+
+def test_what_an_investigation_found_reaches_the_coding_task(env):
+    found = env["tmp"] / "findings.md"
+    found.write_text("the cache is never cleared", encoding="utf-8")
+    (env["tmp"] / "why.md").write_text(f"---\ntitle: Why\ntype: investigation\nstatus: done\nresult: {found}\n---\nx\n",
+                                       encoding="utf-8")
+    Path(env["task"]).write_text(TASK.replace("tier:", "after: why\ntier:"), encoding="utf-8")
+    rec = calls()
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker_ok(rec), review_text(rec, "NO FINDINGS"),
+                                    verdict_text(rec, "VERDICT: PASS"))
+    assert status == "ready", message
+    assert "never cleared" in (worktree(env) / ".agentops" / "context.md").read_text(encoding="utf-8")
+
+
+JOIN = "---\ntitle: Put together\ntype: join\nafter: first, second\nallowed: *.txt\nchecks: {check}\ntier: cheap\n---\nAll of it.\n"
+
+
+def join_env(env, monkeypatch, one, two, check="git --version"):
+    monkeypatch.undo()                                  # the real finish: a join commits
+    monkeypatch.setattr(loop, "LOGS", str(env["logs"]))
+    committed(env, "first", *one)
+    committed(env, "second", *two)
+    Path(env["task"]).write_text(JOIN.format(check=check), encoding="utf-8")
+
+
+def test_a_join_puts_the_branches_together_without_a_worker(env, monkeypatch):
+    join_env(env, monkeypatch, ("one.txt", "1\n"), ("two.txt", "2\n"))
+    rec, seen = calls(), []
+
+    def verdict(folder, task, model):
+        seen.extend(git(folder, "diff", "--name-only", loop.START + "...HEAD").stdout.split())
+        return "VERDICT: PASS"
+
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker_ok(rec), review_text(rec, "x"), verdict)
+    assert status == "ready", message
+    assert rec["worker"] == [] and rec["review"] == [] and seen == ["one.txt", "two.txt"]
+
+
+def test_a_join_has_a_worker_settle_a_conflict(env, monkeypatch):
+    join_env(env, monkeypatch, ("same.txt", "from one\n"), ("same.txt", "from two\n"))
+    rec = calls()
+
+    def worker(folder, task_path, tier, notes):
+        rec["worker"].append(Path(notes).read_text(encoding="utf-8"))
+        Path(folder, "same.txt").write_text("from one\nfrom two\n", encoding="utf-8")
+        return True, "done"
+
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker, review_text(rec, "x"),
+                                    verdict_text(rec, "VERDICT: PASS"))
+    assert status == "ready", message
+    assert len(rec["worker"]) == 1 and "same.txt" in rec["worker"][0]
+    assert git(worktree(env), "show", "HEAD:same.txt").stdout == "from one\nfrom two\n"
+
+
+def test_a_join_blocks_while_conflict_lines_are_left(env, monkeypatch):
+    join_env(env, monkeypatch, ("same.txt", "from one\n"), ("same.txt", "from two\n"))
+    rec = calls()
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", lambda *a: (True, "done"), review_text(rec, "x"),
+                                    verdict_text(rec, "VERDICT: PASS"))
+    assert status == "blocked" and "still in conflict: same.txt" in message
+
+
+def test_a_join_stopped_in_a_conflict_goes_on_from_there(env, monkeypatch):
+    join_env(env, monkeypatch, ("same.txt", "from one\n"), ("same.txt", "from two\n"))
+    rec = calls()
+    run = lambda **k: loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker_ok(rec), review_text(rec, "x"),
+                                    verdict_text(rec, "VERDICT: PASS"), **k)
+    assert run()[0] == "blocked"
+    worktree(env).joinpath("same.txt").write_text("settled by hand\n", encoding="utf-8")
+    status, message = run(retry=True)
+    assert status == "ready", message
+    assert git(worktree(env), "show", "HEAD:same.txt").stdout == "settled by hand\n"
+
+
+def test_a_join_sends_a_failed_check_to_a_worker(env, monkeypatch):
+    check = f'"{sys.executable}" -c "import os,sys;sys.exit(not os.path.exists(\'glue.txt\'))"'
+    join_env(env, monkeypatch, ("one.txt", "1\n"), ("two.txt", "2\n"), check)
+    rec = calls()
+
+    def worker(folder, task_path, tier, notes):
+        rec["worker"].append(notes)
+        Path(folder, "glue.txt").write_text("x\n", encoding="utf-8")
+        return True, "done"
+
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker, review_text(rec, "x"),
+                                    verdict_text(rec, "VERDICT: PASS"))
+    assert status == "ready", message
+    assert len(rec["worker"]) == 1 and "glue.txt" in git(worktree(env), "show", "--name-only", "HEAD").stdout
+
+
+def test_tasks_that_change_the_same_files_do_not_run_together(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop, "LOGS", str(tmp_path / "logs"))
+    repo = watch_repo(tmp_path)
+    put(repo, "a.md", "---\ntitle: A\nallowed: src/*\nstatus: todo\n---\nx\n")
+    b = put(repo, "b.md", "---\ntitle: B\nallowed: src/app.py\nstatus: todo\n---\nx\n")
+    put(repo, "c.md", "---\ntitle: C\nallowed: docs/*\nstatus: todo\n---\nx\n")
+    started = []
+    loop.watch_once({"r": entry(repo)}, {}, 5, spawner(started))
+    assert started_tasks(started) == ["a.md", "c.md"]
+    head = loop.load_task(str(b))
+    assert head["status"] == "todo" and '"A" is running' in head["reason"]
+
+
+def test_questions_run_beside_coding_tasks_with_a_limit_of_their_own(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop, "LOGS", str(tmp_path / "logs"))
+    repo = watch_repo(tmp_path)
+    for name in "abc":
+        put(repo, f"{name}.md", "---\ntitle: Q\ntype: investigation\nstatus: todo\n---\nwhy?\n")
+    put(repo, "d.md", "---\ntitle: D\nallowed: x\nstatus: todo\n---\nx\n")
+    started = []
+    loop.watch_once({"r": entry(repo)}, {}, 1, spawner(started), max_reading=2)
+    assert started_tasks(started) == ["a.md", "b.md", "d.md"]
+    assert [Path(cmd[1]).name for cmd, _ in started] == ["ask.py", "ask.py", "loop.py"]
+
+
+def test_the_watcher_starts_nothing_over_a_budget_that_stops(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop, "LOGS", str(tmp_path / "logs"))
+    limits(monkeypatch, limits={"stop_at_budget": True}, budget=1.0)
+    monkeypatch.setattr(loop.usage, "spent_today", lambda: 2.0)
+    repo = watch_repo(tmp_path)
+    path = put(repo, "a.md", "---\ntitle: A\nstatus: todo\n---\nx\n")
+    started = []
+    loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
+    assert started == [] and "waiting: budget" in loop.load_task(str(path))["reason"]
+
+
 def test_without_resume_an_existing_worktree_is_still_refused(env):
     rec = calls()
     status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker_ok(rec),
@@ -736,8 +998,7 @@ def settle():
 
 def test_verdict_block_is_diagnosed_and_retried_with_notes(tmp_path, monkeypatch):
     repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
-    monkeypatch.setattr(loop.config, "load", lambda: {
-        "unblock_attempts": 2, "unblock_model": "sonnet", "final": {"harness": "claude-code", "model": "opus"}})
+    limits(monkeypatch, unblock_attempts=2)
     seen = []
 
     def fake_call(worktree, model, prompt):
@@ -753,7 +1014,7 @@ def test_verdict_block_is_diagnosed_and_retried_with_notes(tmp_path, monkeypatch
     loop.watch_once({"r": entry(repo)}, children, 2, spawner(started))
     settle()
     assert len(seen) == 1
-    assert seen[0][0].endswith("factory-work") and seen[0][1] == "sonnet"
+    assert seen[0][0].endswith("factory-work") and seen[0][1] == "claude-code:sonnet"
     assert "verdict: VERDICT: FAIL" in seen[0][2]
     task = taskfile.load_task(str(path))
     assert task["status"] == "running" and task["reason"] == ""
@@ -770,8 +1031,7 @@ def test_verdict_block_is_diagnosed_and_retried_with_notes(tmp_path, monkeypatch
 
 def test_unblock_stops_after_the_configured_attempts(tmp_path, monkeypatch):
     repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
-    monkeypatch.setattr(loop.config, "load", lambda: {
-        "unblock_attempts": 2, "unblock_model": "sonnet", "final": {"harness": "claude-code", "model": "opus"}})
+    limits(monkeypatch, unblock_attempts=2)
     called = []
 
     def fake_call(worktree, model, prompt):
@@ -794,7 +1054,7 @@ def test_unblock_stops_after_the_configured_attempts(tmp_path, monkeypatch):
     assert task["status"] == "blocked" and task["reason"].startswith("needs you: ")
     assert "used up" in task["reason"]
     assert loop._header(str(path))["attempts"] == "2"
-    assert called == ["sonnet", "sonnet"]
+    assert called == ["claude-code:sonnet"] * 2
     assert len(started) == 3                           # first run + two retries, no third
     assert str(path) not in children
     assert "QUESTION: automatic retries are used up" in report.read_text(encoding="utf-8")
@@ -802,8 +1062,7 @@ def test_unblock_stops_after_the_configured_attempts(tmp_path, monkeypatch):
 
 def test_unblock_give_up_leaves_needs_you_and_a_question(tmp_path, monkeypatch):
     repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
-    monkeypatch.setattr(loop.config, "load", lambda: {
-        "unblock_attempts": 2, "unblock_model": "sonnet", "final": {"harness": "claude-code", "model": "opus"}})
+    limits(monkeypatch, unblock_attempts=2)
     monkeypatch.setattr(loop, "unblock_call", lambda *a: json.dumps(
         {"decision": "give_up", "why": "needs a design choice", "needs": "decide the layout"}))
     started = []
@@ -823,8 +1082,7 @@ def test_unblock_give_up_leaves_needs_you_and_a_question(tmp_path, monkeypatch):
 
 def test_unblock_answer_that_is_not_json_is_a_give_up(tmp_path, monkeypatch):
     repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
-    monkeypatch.setattr(loop.config, "load", lambda: {
-        "unblock_attempts": 2, "unblock_model": "sonnet", "final": {"harness": "claude-code", "model": "opus"}})
+    limits(monkeypatch, unblock_attempts=2)
     monkeypatch.setattr(loop, "unblock_call", lambda *a: "I think the worker should try again")
     started = []
     children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner(started))
@@ -896,8 +1154,7 @@ def test_fetch_block_gets_no_diagnosis(tmp_path, monkeypatch):
 
 def test_unblock_attempts_zero_makes_no_call(tmp_path, monkeypatch):
     repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
-    monkeypatch.setattr(loop.config, "load", lambda: {
-        "unblock_attempts": 0, "unblock_model": "sonnet", "final": {"harness": "claude-code", "model": "opus"}})
+    limits(monkeypatch, unblock_attempts=0)
     called = []
     monkeypatch.setattr(loop, "unblock_call", lambda *a: called.append(a))
     started = []
@@ -911,10 +1168,10 @@ def test_unblock_attempts_zero_makes_no_call(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("config_text,expected", [
-    (None, "sonnet"),
+    (None, "claude-code:sonnet"),
     ("roles:\n  final:\n    harness: opencode\n    models: [github-copilot/gpt-6.2-sol]\n",
      "github-copilot/gpt-6.2-sol"),
-    ("unblock_model: haiku\n", "haiku"),
+    ("unblock_model: haiku\n", "claude-code:haiku"),
 ])
 def test_diagnosis_model_follows_settings(tmp_path, monkeypatch, config_text, expected):
     config_path = tmp_path / "missing.yaml" if config_text is None else tmp_path / "config.yaml"
@@ -947,7 +1204,7 @@ def test_unblock_call_uses_the_final_harness_read_only(tmp_path, monkeypatch):
     monkeypatch.setattr(loop.shutil, "which", lambda name: name)
     monkeypatch.setattr(loop.subprocess, "run", fake_run)
     monkeypatch.setattr(config, "PATH", str(tmp_path / "missing.yaml"))
-    assert loop.unblock_call(str(tmp_path), "sonnet", "prompt") == "ok"
+    assert loop.unblock_call(str(tmp_path), "claude-code:sonnet", "prompt") == "ok"
     cmd, kw = seen[0]
     assert cmd[cmd.index("--model") + 1] == "sonnet" and "Read,Grep,Glob" in cmd
     assert kw["input"] == "prompt" and kw["cwd"] == str(tmp_path)
@@ -958,7 +1215,7 @@ def test_unblock_call_uses_the_final_harness_read_only(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "PATH", str(config_path))
     opencode = []
     monkeypatch.setattr(loop, "opencode_verdict",
-                        lambda wt, model, prompt: opencode.append((wt, model, prompt)) or "answer")
+                        lambda wt, model, prompt, log=None: opencode.append((wt, model, prompt)) or "answer")
     assert loop.unblock_call(str(tmp_path), "github-copilot/gpt-6.2-sol", "prompt") == "answer"
     assert opencode == [(str(tmp_path), "github-copilot/gpt-6.2-sol", "prompt")]
 
@@ -1012,8 +1269,7 @@ def test_diagnosis_diff_shows_new_and_staged_files(tmp_path):
 
 def test_a_slow_diagnosis_does_not_stop_the_watcher(tmp_path, monkeypatch):
     repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
-    monkeypatch.setattr(loop.config, "load", lambda: {
-        "unblock_attempts": 2, "unblock_model": "sonnet", "final": {"harness": "claude-code", "model": "opus"}})
+    limits(monkeypatch, unblock_attempts=2)
     release = threading.Event()
 
     def slow_call(*args):
@@ -1033,8 +1289,7 @@ def test_a_slow_diagnosis_does_not_stop_the_watcher(tmp_path, monkeypatch):
 
 def test_an_answer_during_the_diagnosis_is_kept(tmp_path, monkeypatch):
     repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
-    monkeypatch.setattr(loop.config, "load", lambda: {
-        "unblock_attempts": 2, "unblock_model": "sonnet", "final": {"harness": "claude-code", "model": "opus"}})
+    limits(monkeypatch, unblock_attempts=2)
     reached, release = threading.Event(), threading.Event()
 
     def waiting_call(*args):

@@ -24,4 +24,6 @@ def no_real_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "PATH", str(tmp_path / "no-config.yaml"))
     monkeypatch.setattr(open_pr, "READY", str(tmp_path / "ready"))
     monkeypatch.setattr(extras, "LEARNING", str(tmp_path / "learning"))
-    monkeypatch.delenv("AZURE_DEVOPS_EXT_PAT", raising=False)
+    for name in ("AZURE_DEVOPS_EXT_PAT", "AGENTOPS_DAILY_BUDGET", config.PROJECT):
+        monkeypatch.setenv(name, "")                 # set, so that what a test's code puts there is taken back
+        monkeypatch.delenv(name)

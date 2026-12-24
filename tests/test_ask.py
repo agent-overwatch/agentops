@@ -243,3 +243,38 @@ def test_a_server_started_for_a_worker_does_not_get_the_model_key(tmp_path, monk
     loop.opencode_verdict(str(tmp_path), "m/x", "q", mcp={"ado": {"type": "local", "command": ["srv"]}})
     server = json.loads(seen["env"]["OPENCODE_CONFIG_CONTENT"])["mcp"]["ado"]
     assert server["environment"]["OPENROUTER_API_KEY"] == ""
+
+
+def question(tmp_path, name, **head):
+    path = tmp_path / f"{name}.md"
+    path.write_text("---\n" + "".join(f"{k}: {v}\n" for k, v in head.items()) + "---\nLook into it.\n", encoding="utf-8")
+    return str(path)
+
+
+def test_a_question_task_writes_a_report_the_watcher_can_read(tmp_path, monkeypatch, capsys):
+    seen = answers(monkeypatch, tmp_path, "the disk is full", "VERDICT: OK")
+    (tmp_path / "logs").mkdir()
+    found = tmp_path / "found.md"
+    found.write_text("the log stops at noon", encoding="utf-8")
+    question(tmp_path, "first", title="When", type="investigation", status="done", result=found)
+    path = question(tmp_path, "why", title="Why does it stop?", type="investigation", after="first")
+    assert ask.run_task(path, repo(tmp_path)) == 0
+    out = capsys.readouterr().out
+    report = next(line for line in out.splitlines() if line.startswith("report: "))[len("report: "):]
+    assert "ready: " in out and "the disk is full" in open(report, encoding="utf-8").read()
+    assert "Why does it stop?" in seen[0] and "the log stops at noon" in seen[0]
+
+
+def test_a_question_task_that_cannot_run_says_why(tmp_path, monkeypatch, capsys):
+    answers(monkeypatch, tmp_path)
+    assert ask.run_task(question(tmp_path, "x", title="t", type="investgation"), None) == 1
+    assert capsys.readouterr().out.startswith("blocked: ask: unknown task type investgation")
+
+
+def test_a_question_can_go_to_another_harness(tmp_path, monkeypatch):
+    answers(monkeypatch, tmp_path, "VERDICT: OK")
+    path = tmp_path / "c.yaml"
+    path.write_text("task_types:\n  investigation:\n    models: [claude-code:sonnet]\n", encoding="utf-8")
+    monkeypatch.setattr(config, "PATH", str(path))
+    monkeypatch.setattr(loop, "_claude", lambda folder, model, prompt, role, task, log: f"{model} {role}")
+    assert ask.answer(config.load(), "investigation", "why?") == ("sonnet investigation", "")
