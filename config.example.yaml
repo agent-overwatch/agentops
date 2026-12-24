@@ -4,7 +4,7 @@
 
 roles:
   coder:
-    harness: opencode
+    harness: opencode                         # or claude-code, codex; "claude-code:haiku" names it for one model
     models:                                   # tried in order
       - openrouter/deepseek/deepseek-v4.1-flash-1017
       - openrouter/~z-ai/glm-flash-latest
@@ -26,6 +26,12 @@ roles:
     models: [opus]
     # harness: opencode                       # to finish without Claude:
     # models: [github-copilot/gpt-6.2-sol]
+
+  # planner: {models: [opus]}                 # python plan.py; the final reviewer's models when left out
+  # security:                                 # a reviewer of your own, beside the built-in one
+  #   kind: review
+  #   models: ["claude-code:opus"]
+  #   instructions: Look only for ways to read another customer's data.
 
 pull_requests: ask              # "auto": push and open one when checks, gate and final review have all passed
 
@@ -51,6 +57,7 @@ pull_requests: ask              # "auto": push and open one when checks, gate an
 #   shop:
 #     path: C:/shop
 #     tasks: C:/agentops/tasks-shop   # long form: anywhere, but not inside another entry's tasks folder
+#     settings: {pull_requests: auto}  # laid over these settings for this repository
 
 # roles.learner (under roles above): models: [...]   # for python learn.py. It is sent what your sessions said.
 
@@ -65,4 +72,8 @@ pull_requests: ask              # "auto": push and open one when checks, gate an
 #     models: [openrouter/deepseek/deepseek-v4.1-flash-1017]
 
 limits:
-  openrouter_daily_usd: 2.50                  # a warning, not a stop
+  openrouter_daily_usd: 2.50                  # a warning, unless:
+  # stop_at_budget: true                      # start nothing new once it is spent
+  # fix_rounds: 2                             # tries to fix what the gate, checks or final review found
+  # worker_minutes: 40
+  # stall_seconds: 300

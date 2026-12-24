@@ -1,6 +1,6 @@
 """AgentOps in one command:
 
-    python agentops.py init [--provider copilot|openrouter|local] [--repo name=path ...]
+    python agentops.py init [--provider copilot|openrouter|claude|local] [--repo name=path ...]
     python agentops.py doctor [--copilot]
     python agentops.py connect claude|opencode|all
     python agentops.py disconnect claude|opencode|all
@@ -23,27 +23,33 @@ PROVIDERS = {          # name: (coder, reviewer, final harness, final model, lab
     "openrouter": (["openrouter/deepseek/deepseek-v4.1-flash-1017", "openrouter/~z-ai/glm-flash-latest"],
                    ["openrouter/deepseek/deepseek-v4.1-flash-1017"], "claude-code", "opus",
                    "OpenRouter for the workers, Claude Code for the final review"),
+    "claude": (["sonnet"], ["sonnet"], "claude-code", "opus", "Claude Code for everything, no OpenCode needed"),
     "local": (["ollama/qwen3-coder:30b"], ["ollama/qwen3-coder:30b"], "opencode", "ollama/qwen3-coder:30b",
               "a local model through Ollama"),
 }
 
 
 def doctor_lines(copilot):
-    """(ok, text) per check: one line per thing still missing, each with what to do about it."""
+    """(ok, text) per check: one line per thing still missing, each with what to do about it. ok is None for a note."""
+    try:
+        extra = [(None, line) for line in install.notes(config.load())] if os.path.isfile(config.PATH) else []
+    except (ImportError, ValueError):            # problems() says what is wrong with the file
+        extra = []
     found = install.problems(copilot)
     if not found:
-        return [(True, "everything needed is installed and configured")]
-    return [(False, p) for p in found]
+        return [(True, "everything needed is installed and configured"), *extra]
+    return [(False, p) for p in found] + extra
 
 
 def minimal_config(provider, repos):
     """The whole settings file for a provider: roles, a pull request rule and the repositories. Text, not YAML dumping,
     so the comments stay."""
     coder, reviewer, harness, final, _ = PROVIDERS[provider]
+    worker = "claude-code" if provider == "claude" else "opencode"
     lines = ["# AgentOps settings. Everything left out keeps its built-in value; docs/configuration.md lists the rest.",
              "roles:",
-             f"  coder: {{harness: opencode, models: [{', '.join(coder)}]}}",
-             f"  reviewer: {{harness: opencode, models: [{', '.join(reviewer)}]}}",
+             f"  coder: {{harness: {worker}, models: [{', '.join(coder)}]}}",
+             f"  reviewer: {{harness: {worker}, models: [{', '.join(reviewer)}]}}",
              f"  final: {{harness: {harness}, models: [{final}]}}",
              "",
              "pull_requests: ask              # \"auto\" pushes and opens one when every check has passed"]
@@ -155,8 +161,8 @@ def disconnect(target, home=None):
 def doctor(copilot):
     lines = doctor_lines(copilot)
     for ok, text in lines:
-        print(f"{'✓' if ok else '✗'} {text}")
-    return 0 if all(ok for ok, _ in lines) else 1
+        print(f"{ {True: '✓', False: '✗', None: '!'}[ok] } {text}")
+    return 1 if any(ok is False for ok, _ in lines) else 0
 
 
 def main(argv=None):
@@ -177,7 +183,7 @@ def main(argv=None):
             a.provider = a.provider or ask_provider()
             repos = ask_repos(repos) if not a.repo else repos
         if not a.provider:
-            print("say which models to use: --provider copilot|openrouter|local")
+            print("say which models to use: --provider copilot|openrouter|claude|local")
             return 2
         return init(a.provider, repos)
     if a.cmd in ("connect", "disconnect"):

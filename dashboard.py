@@ -1184,12 +1184,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        try:                                      # read first: closing on unread data can cut the answer off
+            raw = self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 40000))
+        except ValueError:
+            return self.send_error(400)
         # another web page can neither read the token nor send this header without a preflight we never answer
         if (self.headers.get("Host") not in (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
                 or not secrets.compare_digest(self.headers.get("X-Token", "").encode(), TOKEN.encode())):
             return self.send_error(403)
         try:
-            data = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 40000)))
+            data = json.loads(raw)
             text = data.get("text")
             fields = {k: data[k] for k in ("notes", "repo", "name", "title", "allowed", "checks", "tier", "type", "body")
                       if k in data}

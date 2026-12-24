@@ -28,7 +28,9 @@ python -m pytest -q tests
 
 | File | What it does |
 |---|---|
-| `loop.py`, `run_worker.py`, `review.py` | The task run: worker, review, gate, final verdict |
+| `loop.py`, `run_worker.py`, `review.py` | The task run: worker, review, gate, final verdict; the watcher |
+| `plan.py`, `ask.py` | Goal to task files; questions such as investigations |
+| `harness.py` | How OpenCode, Claude Code and Codex are started, limited and read |
 | `gate.py`, `finish.py` | File, secret and check rules; the commit |
 | `dashboard.py`, `adapters/` | The live view; one adapter per harness |
 | `hosts.py`, `open_pr.py` | GitHub and Azure DevOps |

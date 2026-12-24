@@ -12,8 +12,9 @@ breathing yellow while it is still being coded, reviewed or fixed, with what it 
 
 Running workers have a Stop button, failed coding runs a Re-run button (same task, tier and folder; asks first).
 A finished coding run also takes fix notes: type them in its detail view and press **Send fix notes**. A run that
-`loop.py` marked ready shows **Open PR** (asks first). The Tasks panel has **Retry** on a blocked or cancelled task and
-**Cancel** on a waiting one; both only rewrite the task file, and the watcher does the rest. The **New task** form writes
+`loop.py` marked ready shows **Open PR** (asks first). The Tasks panel has **Start plan** on a
+plan that waits for you, **Retry** on a blocked or cancelled task and **Cancel** on a waiting one; they only rewrite the
+task file, and the watcher does the rest. The **New task** form writes
 a task file for a repository named in `repos:` (asks first).
 
 Every agent box and session row carries a small badge for the kind of work (DEV, INVESTIGATE, SUPPORT, LEARN, UNKNOWN, or another task type's name); click one to show only sessions of that kind, click it again or "show all" to clear.

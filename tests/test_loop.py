@@ -762,6 +762,20 @@ def test_a_failed_check_goes_back_with_what_it_printed(env, monkeypatch):
     assert len(rec["worker"]) == 2 and "boom 42" in Path(rec["worker"][1]).read_text(encoding="utf-8")
 
 
+def test_the_reviewer_sees_the_task_and_the_task_wins_over_a_finding(env):
+    rec, seen = calls(), []
+
+    def review(folder):
+        seen.append(Path(folder, ".agentops", "goal.md").read_text(encoding="utf-8"))
+        return "1. do more than the task says"
+
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker_ok(rec), review, verdict_text(rec, "VERDICT: PASS"))
+    assert status == "ready", message
+    assert loop.load_task(env["task"])["body"] in seen[0]
+    notes = Path(rec["worker"][1][3]).read_text(encoding="utf-8")
+    assert notes.startswith("1. do more") and "follow the task" in notes
+
+
 def test_the_budget_can_stop_a_run(env, monkeypatch):
     limits(monkeypatch, limits={"stop_at_budget": True}, budget=1.0)
     monkeypatch.setattr(loop.usage, "spent_today", lambda: 1.25)
@@ -905,6 +919,42 @@ def test_a_join_stopped_in_a_conflict_goes_on_from_there(env, monkeypatch):
     status, message = run(retry=True)
     assert status == "ready", message
     assert git(worktree(env), "show", "HEAD:same.txt").stdout == "settled by hand\n"
+
+
+def test_a_join_leaves_a_deleted_file_to_the_user(env, monkeypatch):
+    join_env(env, monkeypatch, ("one.txt", "1\n"), ("base.txt", "changed\n"))
+    repo = env["repo"]
+    git(repo, "checkout", "-q", "factory/first")
+    git(repo, "rm", "-q", "base.txt")
+    git(repo, "commit", "-qm", "drop it")
+    git(repo, "checkout", "-q", "main")
+    Path(env["task"]).write_text(JOIN.format(check="git --version").replace("*.txt", "*"), encoding="utf-8")
+    rec = calls()
+    run = lambda **k: loop.run_loop(repo, env["task"], "cheap", "opus", worker_ok(rec), review_text(rec, "x"),
+                                    verdict_text(rec, "VERDICT: PASS"), **k)
+    status, message = run()
+    assert status == "blocked" and "deleted" in message and "base.txt" in message and rec["worker"] == []
+    assert run(retry=True)[0] == "blocked"                    # still not decided
+    git(worktree(env), "rm", "-q", "base.txt")
+    status, message = run(retry=True)
+    assert status == "ready", message
+
+
+def test_a_retry_after_a_failed_verdict_call_only_repeats_the_review(env, monkeypatch):
+    monkeypatch.undo()                                  # the real finish: it commits
+    monkeypatch.setattr(loop, "LOGS", str(env["logs"]))
+    rec = calls()
+
+    def limit(folder, task, model):
+        raise RuntimeError("usage limit reached")
+    run = lambda verdict, **k: loop.run_loop(env["repo"], env["task"], "cheap", "opus", worker_ok(rec),
+                                             review_text(rec, "NO FINDINGS"), verdict, **k)
+    status, message = run(limit)
+    assert (status, message) == ("blocked", "verdict: usage limit reached")
+    status, message = run(verdict_text(rec, "VERDICT: PASS"), retry=True)
+    assert status == "ready", message
+    assert len(rec["worker"]) == 1 and len(rec["review"]) == 1
+    assert git(worktree(env), "rev-parse", "HEAD").stdout.strip() in message
 
 
 def test_a_join_sends_a_failed_check_to_a_worker(env, monkeypatch):

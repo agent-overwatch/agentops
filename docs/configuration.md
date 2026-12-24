@@ -2,30 +2,90 @@
 
 `python agentops.py init` writes a short settings file; this page covers what else it can hold.
 
+Everything is in `~/.agentops/config.yaml`; `config.example.yaml` shows every setting. A project you download cannot
+change it. `python agentops.py doctor` lists what is missing, and names it does not know, so a typing mistake does not
+pass unnoticed.
+
+## Roles, harnesses and models
+
+A harness is the program that runs a model: `opencode`, `claude-code` or `codex`.
+
+| Role | Does | Default |
+|---|---|---|
+| `coder` | writes the code | OpenCode, the tiers in `models.json` |
+| `reviewer` | first review of a change; checks answers | OpenCode, the `review` tier |
+| `final` | the verdict before a task is ready | Claude Code, `opus` |
+| `planner` | splits a goal into tasks | the models of `final` |
+| `learner` | suggests rules from your sessions, when you ask | none |
+| a name of your own with `kind: review` | one more review, with your instructions | the reviewer's models |
+
+```yaml
+roles:
+  coder:
+    harness: claude-code
+    models: [haiku]                        # tried in order: the next one takes over on an error, a limit or a stall
+    tiers: {strong: [sonnet, "codex:gpt-6.2"]}   # harness:model picks another harness for one model
+    instructions: Prefer the standard library.
+    ponytail: true                         # the built-in "smallest change" rules; false leaves them out
+    escalate: true                         # repeated failures move free -> cheap -> strong
+  final: {harness: opencode, models: [github-copilot/gpt-6.2-sol]}
+  security:
+    kind: review
+    models: ["claude-code:opus"]
+    instructions: Look only for ways to read another customer's data.
+```
+
+What each harness allows:
+
+| | Coder and reviewer of a change | Everyone else |
+|---|---|---|
+| OpenCode | edits in the worktree only; no web; no git commit or push, `gh`, `az`, `curl`, package installs | read, search |
+| Claude Code | the same list of refused commands; edits in the worktree only; no web, no MCP servers | read, search |
+| Codex | its own sandbox: writes in the worktree only, no network | its read-only sandbox |
+
+- The lists of refused commands are guards, not walls: a coder has a shell, and it runs as you.
+- **Codex can read every file your account can**, also outside the project. AgentOps cannot limit that.
+- MCP servers (`tools`) work with OpenCode models only. Settings that would lose the `allow` list are refused.
+- Codex support is built from its documentation and tested with sample output, not yet with a real sign-in.
+- GitHub Copilot models run through OpenCode and need a Copilot licence on the account signed in there.
+
+`python setup_opencode.py` adds an `agentops` agent and a plugin to OpenCode, so OpenCode can be the one you talk to;
+`--remove` takes them out.
+
+## Settings per project
+
+```yaml
+repos:
+  shop:
+    path: C:/shop
+    settings:                              # laid over the settings above for work in this repository
+      pull_requests: auto
+      roles: {coder: {models: [github-copilot/gpt-6-luna]}}
+```
+Can hold `roles`, `task_types`, `pull_requests`, `unblock_attempts` and `unblock_model`. A list replaces the general one.
+
+## Limits
+
+```yaml
+limits:
+  openrouter_daily_usd: 2.50     # the dashboard warns at this; AGENTOPS_DAILY_BUDGET overrides it
+  stop_at_budget: false          # true: no new worker, question or plan starts once it is spent
+  fix_rounds: 2                  # tries to fix what the gate, checks or final review found (0-5)
+  worker_minutes: 40             # longest time for one model
+  stall_seconds: 300             # silence before the next model takes over
+```
+Only what OpenRouter reports as charged counts. Subscriptions (Claude, Codex, Copilot) have limits of their own.
+
 ## Safety
-- `templates/opencode.json` is copied into the worktree (and hidden from git): file edits allowed; no web access, no
-  paths outside the worktree, no git commit/push/checkout/reset, no gh / fly / curl / wget / package installs.
-- The worker's environment drops GitHub, Fly, AWS, Azure, Litestream, admin and Sentry variables.
+- The worker's environment drops GitHub, Fly, AWS, Azure, Litestream, admin and Sentry variables, and the model keys of
+  the other harnesses.
 - `gate.py` fails the run if files outside `allowed` changed, a line looks like a credential, or a check fails.
-- Workers never commit. Claude reviews, commits and opens the PR.
-
-## Models (`models.json`)
-Each tier is a fallback chain. A model that stalls (no events for `--stall` seconds), hits a rate limit, errors, or
-answers without using any tool is skipped for the next one. Every event is logged to `logs/` with tokens and cost.
-
-Gotcha: `opencode run` waits for stdin when it isn't attached to a terminal; the runner closes stdin.
-
-## Settings and OpenCode
-
-Models are set in `~/.agentops/config.yaml` (copy `config.example.yaml`; needs `pip install pyyaml`).
-`python setup_opencode.py` adds an `agentops` agent and a plugin to OpenCode, so OpenCode can be the orchestrator
-with any model it offers. `--remove` takes them out. The board shows OpenCode sessions next to Claude Code ones.
-GitHub Copilot models need the account signed in to OpenCode to have a Copilot licence.
-With `roles.final.harness: opencode`, the whole loop runs without Claude.
+- Workers never commit, push or merge. `finish.py` commits on the task's own branch.
+- `checks` and `finish` commands run on your computer as you. Read those in a plan or a task you did not write.
 
 ## Skills, knowledge and tools
 
-In `~/.agentops/config.yaml`, under `roles.coder`, `roles.reviewer` or `roles.final`:
+Under any role, and under `task_types`:
 
 - `skills`: names (looked up in your `.claude/skills` and OpenCode skills folders, then the project's) or folder paths.
   Their text is added to that role's prompt, and a worker with a list cannot load other skills.
@@ -33,7 +93,7 @@ In `~/.agentops/config.yaml`, under `roles.coder`, `roles.reviewer` or `roles.fi
 - `knowledge_bases`: full paths to index files. The role's prompt gets the index, and the documents in that folder are
   copied into the worktree (hidden from git) to open as needed. Up to 20 MB each. Everything a role reads goes to its
   model provider, so check that your documents may be sent there.
-- `tools`: MCP servers in OpenCode's format, for the coder and reviewer. Servers in your own OpenCode settings stay
+- `tools`: MCP servers in OpenCode's format, for the coder and reviewer (task types: next section). Servers in your own OpenCode settings stay
   available too. A tool that reaches the network gets around the workers' no-network rule.
 
 A name or file that does not exist stops the run with a message.
@@ -51,6 +111,9 @@ opened. A document that was listed by another command than `read` or a shell com
 python ask.py --list
 python ask.py --type investigation --question-file q.md --project C:/path/to/repo
 ```
+Or as a task file with `type: investigation` and `status: todo`: the watcher runs it, several at a time, and writes the
+answer to `logs/findings-<task>-<time>.md`. A task that comes `after` it gets those findings.
+
 A worker answers from a throwaway, read-only copy of the project (ignored files such as `.env` are left out) plus the
 type's skills and knowledge; the reviewer checks the answer and it is revised once if needed. In OpenCode the
 `agentops` agent picks development, support or investigation for you; `python setup_opencode.py --default` makes

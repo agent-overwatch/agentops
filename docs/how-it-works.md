@@ -5,35 +5,35 @@ Commands and settings are in the [README](../README.md).
 
 ## 1. One task through the loop (`loop.py`)
 
-You (or a Claude Code / OpenCode session) write a task file: `tasks/<project>/<name>.md` with `title`, `allowed`
+You, a session or the planner writes a task file, `tasks/<name>.md`, with `title`, `allowed`
 (files the worker may change), `checks` (commands that must pass) and `tier`. Then:
 
 ```mermaid
 flowchart TD
-    T["Task file<br/>tasks/&lt;project&gt;/&lt;name&gt;.md"] --> F["Fetch origin<br/>(skipped with no remote; starts from --base<br/>or the checked-out branch)"]
-    F --> W["New worktree<br/>branch factory/&lt;name&gt; from the base branch"]
-    W --> C1["Worker codes<br/>run_worker.py: cheap model via OpenCode,<br/>fallback chain from models.json"]
-    C1 -- failed --> C2["Worker retries once<br/>with the failure as notes"]
-    C2 -- failed --> B(["BLOCKED at worker, review, gate, finish or verdict<br/>report in logs/loop-*.md"])
-    C1 -- ok --> R
-    C2 -- ok --> R["Intermediate review<br/>review.py: cheap model reads the diff"]
-    R -- findings --> FX["One fix round<br/>worker gets the findings as notes"]
-    FX -- failed --> B
+    T["Task file"] --> W["New worktree, branch factory/&lt;name&gt;<br/>from the base branch, plus the code of the<br/>tasks it comes after"]
+    W --> C["Worker<br/>run_worker.py: the tier's models in order,<br/>on OpenCode, Claude Code or Codex"]
+    C -- "failed: once more, a tier up" --> C
+    C -- ok --> R["Intermediate review<br/>review.py, and reviewers of your own"]
+    R -- findings --> FX["Worker fixes them"]
     R -- NO FINDINGS --> G
-    FX -- ok --> G["Gate<br/>gate.py: only allowed files changed,<br/>no secrets, nothing committed by the worker"]
-    G -- fails --> B
+    FX --> G["Gate<br/>gate.py: only allowed files changed, no secrets,<br/>nothing committed by the worker, checks pass"]
     G -- ok --> FN["Finish<br/>finish.py: checks run again, commit on the branch"]
-    FN -- fails --> B
-    FN -- ok --> V["Final review<br/>Claude (or OpenCode) reads task + diff,<br/>must answer VERDICT: PASS"]
-    V -- not PASS --> B
+    FN -- ok --> V["Final review<br/>reads task + diff, must answer VERDICT: PASS"]
+    G -- problem --> L["Worker fixes it, a tier up after the first time<br/>(limits.fix_rounds, 2 by default)"]
+    FN -- problem --> L
+    V -- FAIL --> L
+    L --> G
     V -- PASS --> RD(["READY<br/>branch marked ready"])
-    B --> U["Frontier model diagnoses<br/>(max 2, sonnet via roles.final)"]
-    U -- "retry with notes" --> C1
-    U -- give up --> NY(["NEEDS YOU<br/>reason: needs you: ...<br/>QUESTION in the loop report"])
+    C -- "still failed" --> B(["BLOCKED<br/>report in logs/loop-*.md"])
+    L -- "rounds used up" --> B
+    V -- "a QUESTION for you" --> B
+    B --> U["A stronger model diagnoses<br/>(started by the watcher, at most 2 times)"]
+    U -- "retry with notes" --> C
+    U -- give up --> NY(["NEEDS YOU<br/>your answer on the dashboard continues it"])
     RD --> PR{"pull_requests setting"}
     PR -- ask --> P1["You run open_pr.py"]
     PR -- auto --> P2["Branch pushed, PR opened"]
-    P1 --> M["You review and merge<br/>(AgentOps never merges)"]
+    P1 --> M["You review and merge<br/>(AgentOps never merges to your base branch)"]
     P2 --> M
 ```
 
@@ -41,69 +41,65 @@ What each step guards against:
 
 | Step | Who | Stops |
 |---|---|---|
-| Worker | cheap model, sandboxed (`templates/opencode.json`) | no web, no git commit/push, no paths outside the worktree |
-| Intermediate review | cheap model | obvious bugs, before Claude spends anything |
+| Worker | cheap model, limited by `harness.py` and `templates/opencode.json` | no web, no git commit/push, no paths outside the worktree |
+| Intermediate review | cheap model | obvious bugs, before the expensive model spends anything |
 | Gate | code, no model | files outside `allowed`, credentials, a worker sneaking in a commit |
 | Finish | code | checks that fail on the final state |
-| Final review | Claude (Opus by default) | a change that does not do what the task says |
+| Final review | `roles.final` (Claude Opus by default) | a change that does not do what the task says |
 
 Every model call is recorded with its role and its tokens in `logs/usage.jsonl`; the dashboard's Usage panel and
 `python usage.py` total them per role and model, with what was paid and the list-price estimate.
 
 Every step writes to `logs/`; the dashboard (`python dashboard.py`, http://127.0.0.1:8777) reads those files.
 
-## 2. One session, several tasks
+## 2. One goal, several tasks
 
-A session is the planner: it talks with you, writes the task files, and hands them to AgentOps. AgentOps does the
-coding in separate worktrees, so tasks that touch different files run at the same time.
+One task is the normal answer. `plan.py` (or the session you talk to) splits a goal only when that pays:
+
+| The work | What happens |
+|---|---|
+| Coding pieces with separate files and a check each | side by side, then a `join` task merges and tests them |
+| Coding pieces that need the same file | one task, or in order with `after` |
+| Independent questions (one per system, log or theory) | side by side, then one task combines the answers |
+| Cause not known yet | investigate first; the coding task that comes `after` gets the findings |
 
 ```mermaid
 flowchart LR
-    U(["You<br/>(typed or voice)"]) --> S["Session<br/>Claude Code or OpenCode:<br/>plans, writes task files"]
-    S --> T1["task A.md"]
-    S --> T2["task B.md"]
-    S --> T3["task C.md<br/>(needs A first)"]
-
-    subgraph Q["Task files<br/>(status: todo, from: session id)"]
-        T1 --> Q1["A<br/>status: todo"]
-        T2 --> Q2["B<br/>status: todo"]
-        T3 --> Q3["C<br/>status: todo<br/>after: A"]
-    end
-
-    Q1 --> W["loop.py --watch<br/>scans tasks/ every 30s"]
-    Q2 --> W
-    Q3 --> W
-
-    W --> L1["loop.py A<br/>worktree factory/A"]
-    W --> L2["loop.py B<br/>worktree factory/B"]
-    W -. "start after A is done" .-> L3["loop.py C<br/>worktree factory/C"]
-
-    L1 --> D["Dashboard<br/>one line per session,<br/>a lane per worktree"]
-    L2 --> D
-    L3 --> D
-    D --> U
-    L1 --> RA(["A ready -> PR"])
-    L2 --> RB(["B ready -> PR"])
+    U(["Your goal"]) --> P["plan.py<br/>reads a copy of the project"]
+    P --> PL["PLAN.md and task files<br/>status: planned"]
+    PL -- "you start it" --> W["loop.py --watch"]
+    W --> A["api<br/>worktree factory/x-api"]
+    W --> B["page<br/>worktree factory/x-page"]
+    A --> J["join<br/>merges both branches, runs all checks,<br/>a worker settles conflicts"]
+    B --> J
+    J --> V["Final review of the whole change"]
+    V --> RD(["one branch, one pull request"])
 ```
+
+```mermaid
+flowchart LR
+    U(["Why is checkout slow?"]) --> P["plan.py"]
+    P --> Q1["database<br/>(MCP tools, read-only)"]
+    P --> Q2["web server logs<br/>(MCP tools, read-only)"]
+    P --> Q3["recent code changes"]
+    Q1 --> AN["answer<br/>one combined finding"]
+    Q2 --> AN
+    Q3 --> AN
+    AN --> D(["report in logs/findings-*.md,<br/>or a coding task that starts from it"])
+```
+
+AgentOps checks a plan before writing it: at most 8 tasks, no circles, a check for every coding task, and no two tasks
+side by side that may change the same files. The planner gets one more try when something is wrong.
 
 How the pieces stay connected:
 
 - **Session ID.** Each run records the ID of the session that asked for it (`AGENTOPS_SESSION_ID`, else the Claude
-  Code or OpenCode session's own ID). The dashboard files the run under that session, so all of a session's tasks
-  appear on its line, one lane per worktree.
-- **Independent tasks run in parallel.** Each gets its own worktree and branch, so they cannot overwrite each other.
-  Give tasks that touch the same files an order instead (C after A above).
-- **Dependent tasks wait.** Give the later task an `after: <earlier task>` line: the watcher starts it only once that
-  file says `done`. Every worktree still starts from the base branch, so merge the earlier branch before the later
-  task needs its changes.
-- **You stay in control from the dashboard.** Today: Stop and Re-run. Coming with `tasks/agentops/dashboard-controls.md`:
-  Start / Cancel a queued task, Open PR, Send fix notes, New task form.
-
-## Today vs. after task-file pickup and the dashboard controls
-
-| | Today | After `task-pickup` + `dashboard-controls` |
-|---|---|---|
-| Hand a task over | session runs `loop.py` itself | session writes the task file with `status: todo`; `python loop.py --watch` starts it |
-| Repo with no remote | loop fails at `git fetch origin` | loop uses `--base` or the checked-out branch |
-| Investigation runs | session ID often blank | `taskfile.session_id()` records the asking session |
-| Start, cancel, open PR, fix notes | terminal | dashboard buttons (each asks first; nothing merges) |
+  Code or OpenCode session's own ID). The dashboard files the run under that session, one lane per worktree.
+- **`after:`** The watcher starts a task once every task it names says `done`. A coding task then starts with their code
+  already merged into its branch, and any task gets what the questions among them found, as information.
+- **Overlap.** The watcher does not run two coding tasks at once in one repository when their `allowed` lists may meet.
+  The later one waits, and says so in its `reason`.
+- **Limits.** `--max 2` coding tasks and `--max-reading 4` questions at once. With `limits.stop_at_budget: true` nothing
+  new starts once the day's OpenRouter budget is spent.
+- **Retry.** A task set back to `todo` goes on in its own worktree, with why it stopped as notes.
+- **You stay in control.** The dashboard starts a plan, cancels, retries, answers questions, opens pull requests.

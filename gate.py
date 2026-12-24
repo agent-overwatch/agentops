@@ -1,4 +1,4 @@
-"""Automatic checks on a worker's changes, run before Claude reviews anything.
+"""Automatic checks on a worker's changes, run before a model reviews anything.
 
     python gate.py --worktree PATH --task TASK.md [--json]
 
@@ -36,7 +36,7 @@ SECRET_PATTERNS = [
 ]
 SECRET_ENV = re.compile(
     r"(GH_|GITHUB_|FLY_|AWS_|AZURE_|LITESTREAM_|ADMIN_TOKEN|SENTRY_|OPENROUTER_|ANTHROPIC_|"
-    r"CF_|CLOUDFLARE_)", re.IGNORECASE)
+    r"CF_|CLOUDFLARE_|OPENAI_|CODEX_API_KEY|CLAUDE_CODE_\w*TOKEN)", re.IGNORECASE)
 
 
 def safe_env():

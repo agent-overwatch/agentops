@@ -1,14 +1,14 @@
-# AgentOps: cheap coding workers, reviewed before anything is committed
+# AgentOps: cheap agents do the work, stronger ones check it
 
-A stronger model (Claude Code, or OpenCode with any model) writes the task, cheap models write the code in a git
-worktree, and nothing is committed until the file, secret, test and review checks pass. A local dashboard shows every
-session.
+Give it a goal or a task. Cheap models write the code in a git worktree of its own, or answer a question from a read-only
+copy of the project; reviews and a safety gate check the result; and what they find goes back to be fixed. Work that
+splits runs side by side and is put together at the end. A local dashboard shows every session.
 
 ## You need
 
 - Windows (the only platform tested), Python 3.11+, git
-- [OpenCode](https://opencode.ai), signed in to a model provider, for the workers
-- Claude Code, for the default final review (or set `roles.final.harness: opencode`)
+- At least one of these, signed in: [OpenCode](https://opencode.ai) (any provider, including GitHub Copilot and local
+  models), Claude Code, or Codex. Each role can use a different one. MCP tools need OpenCode.
 - `gh`, optional, for issue links
 
 ## Set it up
@@ -17,7 +17,7 @@ session.
 git clone https://github.com/agent-overwatch/agentops
 cd agentops
 python -m pip install -r requirements.txt
-python agentops.py init --provider copilot     # or openrouter, or local; leave it out to be asked
+python agentops.py init --provider copilot     # or openrouter, claude, local; leave it out to be asked
 python agentops.py connect all                 # Claude Code and/or OpenCode, whichever you have
 python agentops.py doctor                      # lists what is still missing, with the fix for each
 ```
@@ -25,23 +25,38 @@ python agentops.py doctor                      # lists what is still missing, wi
 have a `tasks/` folder. Nothing signs in for you: `doctor` tells you which sign-in to do. `python agentops.py disconnect
 all` undoes `connect`. Or ask a coding agent to "set this up using AGENTS.md".
 
-## How it works
+## Use it
 
 ```
-Claude: spec (tasks/<project>/<task>.md) ──► run_worker.py ──► opencode run (model tier) in the worktree
-                                                │                      edits files, runs the task's checks
-                                                ▼
-                                   gate.py: scope · secrets · checks ──► Claude reviews the diff
-                                                                            │ problems → review.md → next round
-                                                                            ▼ good → Claude commits, pushes, opens PR
+python loop.py --watch                                      # keep this running: it starts the tasks
+python plan.py --repo C:/path/to/repo --goal "Add CSV export to the reports page"
+python plan.py --repo C:/path/to/repo --start add-csv-export-to-the
+python dashboard.py                                         # http://127.0.0.1:8777
 ```
+`plan.py` reads the project and writes a plan: one task when that is enough, several side by side when the work splits.
+Nothing starts until you start the plan, on the dashboard or with `--start`; `--go` skips that. **A plan's `checks` are
+commands that run on your computer, so read them before you start it.** After `connect`, a Claude Code or OpenCode
+session can do the same: ask it to hand the work to AgentOps.
+
+```
+goal ─► plan ─┬─► task: worker ─► review ─► gate ─► checks ─► final review ─┬─► join ─► branch ready for a pull request
+              └─► task: ...            ▲ problems go back to the worker     ┘
+```
+
+| You want | Task type |
+|---|---|
+| code changed | `development` |
+| to know why or how something is, also through MCP servers | `investigation` |
+| an answer for a user | `support` |
+| something else that only reads | your own, under `task_types` |
 
 ## Run the whole loop
 ```
 python loop.py --repo C:/path/to/repo --task tasks/<project>/<task>.md [--tier cheap] [--final-model opus] [--base BRANCH]
 ```
-One command: fetch `origin`, a `factory/<task>` worktree from `origin/main`, the worker, an intermediate review
-with one fix round, `finish` (checks and a commit on the branch) and a final verdict. `--tier` defaults to the task
+One command: fetch `origin`, a `factory/<task>` worktree from the default branch, the worker, an intermediate review with
+one fix round, the gate, `finish` (checks and a commit on the branch) and a final verdict. What the gate, the checks or the
+verdict find goes back to the worker, `limits.fix_rounds` times (2), on a stronger tier after the first. `--tier` defaults to the task
 file's tier. `--base` starts from another branch; on a repository with no `origin` the fetch is skipped and the
 checked-out branch is used unless `--base` names one. It prints `ready` (exit 0) or `blocked` (exit 1) and the path
 of its report in `logs/loop-<task>-<time>.md`. Nothing is pushed, merged or changed on `main`.
@@ -54,14 +69,15 @@ would start the same file twice). Put `status: todo` (and
 `from: <your session id>` if you want its runs filed under that session), then run:
 
 ```
-python loop.py --watch [--every 30] [--max 2]
+python loop.py --watch [--every 30] [--max 2] [--max-reading 4]
 ```
 
-It picks up todo files, runs the loop for each (passing the task's `base` branch when it has one), and writes `done`
-or `blocked` back into the file. Files with no `status`, and files already `done`, `blocked` or `cancelled`, are left
-alone; set one back to `todo` to retry. `Ctrl+C` stops the watcher and blocks its children as `stopped`. Add
+It picks up todo files, runs the loop for each coding task and `ask.py` for each question, and writes `done` or `blocked`
+back into the file, with the report in `result`. Files that say `planned`, `done`, `blocked` or `cancelled`, or have no
+`status`, are left alone. Set one back to `todo` to retry: it goes on in the worktree it had. Two coding tasks that may
+change the same files do not run at once. `Ctrl+C` stops the watcher and blocks its children as `stopped`. Add
 `python loop.py --watch` to autostart next to the dashboard, or start it by hand. The dashboard's Tasks panel shows
-running, todo, blocked and today's done files.
+the files by status, and starts plans.
 
 The final reviewer puts decisions it needs from you (design, scope) on `QUESTION:` lines. To go on after a block:
 `python loop.py --repo ... --task ... --resume --notes answer.md` reuses the task's worktree and branch and gives the
@@ -79,7 +95,7 @@ interrupted or stopped tasks, missing `after` files, bad bases and failed fetche
 ## Run a task
 ```
 python run_worker.py --worktree C:/path/to/worktree --task tasks/<project>/<task>.md [--tier free|cheap|strong|local]
-python run_worker.py ... --notes review.md        # revision round with Claude's review notes
+python run_worker.py ... --notes review.md        # another round with review notes
                                                  # (start them with "## In plain words" bullets: the dashboard shows those)
 python gate.py --worktree ... --task ...          # re-run only the checks
 ```
@@ -94,13 +110,6 @@ python review.py --worktree C:/path/to/worktree [--base main]
 The `review` tier reviews the diff against `--base` for bugs and security and prints the findings. `--quiet` prints one
 line; read the file it names only when you need details (keeps an orchestrating session's context small).
 
-## Suggested routine
-1. Write a tight task with runnable `checks`.
-2. A worker codes it. The gate runs the checks, so a failure costs no expensive model time.
-3. One review pass; send its real findings back to the worker once.
-4. After 2 worker rounds, fix what is left yourself.
-5. Read the final diff. Auth, money, user data, security or deploy changes deserve a deeper review.
-
 ## Usage and list prices
 Every model call is recorded in `logs/usage.jsonl` with its role (`coder`, `reviewer`, `final`, `investigation`,
 `learner`; planner sessions are read from their transcripts), its model and its input, output and cache tokens. The
@@ -113,20 +122,26 @@ prices, so update those files by hand when a price changes; a model with no entr
 ```
 ---
 title: What this task delivers
-allowed: src/*, tests/*                  # globs the worker may change
+type: development                        # the default; or investigation, support, your own type, or join
+allowed: src/*, tests/*                  # globs the worker may change (coding only)
 forbidden: src/legacy/*                  # optional, plus the defaults in gate.py
 checks: python -m pytest -q | python -m ruff check .
 finish: python tools/bump_version.py     # optional, runs before the commit
-tier: cheap
+tier: cheap                              # free, cheap or strong
+after: earlier-task                      # optional: starts when that is done, with its code or findings
+status: todo                             # hands it to the watcher
 ---
 Instructions, interfaces, acceptance tests...
 ```
+`type: join` merges the branches of the tasks in `after` and tests the result; a worker settles conflicts, except where one
+side deleted a file: that is left to you. Its `allowed` must cover the files of all of them.
 
 ## More
 
 - [The dashboard](docs/dashboard.md): live view, answering blocked tasks, usage
-- [Configuration, safety and extras](docs/configuration.md): models, skills, knowledge, pull requests, task types
-- [How it works](docs/how-it-works.md): pictures of the loop and of one session running several tasks
+- [Configuration, safety and extras](docs/configuration.md): harnesses, models, reviewers of your own, skills, knowledge,
+  MCP tools, settings per project, limits, pull requests
+- [How it works](docs/how-it-works.md): pictures of the loop and of a goal split into several tasks
 
 ## Licence
 

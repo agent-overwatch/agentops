@@ -13,6 +13,7 @@ import subprocess
 import sys
 
 import config
+import harness
 import setup_opencode
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,12 +33,26 @@ def output(*command):
 
 def used_models(cfg):
     """Every model a task can reach through the ordinary tiers and the final review."""
-    models = [m for tier in ("free", "cheap", "strong", "review") for m in cfg["tiers"][tier]] + [cfg["helper_model"]]
-    if cfg["final"]["harness"] == "opencode":
-        models.append(cfg["final"]["model"])
-    models += [cfg["learner"]] if cfg["learner"] else []
-    models += [m for task in cfg["task_types"].values() for m in task["models"]]
-    return list(dict.fromkeys(models))
+    models = [m for tier in ("free", "cheap", "strong", "review") for m in cfg["tiers"][tier]]
+    models += [cfg["helper_model"], *cfg["final_models"], *cfg["planner"], cfg["learner"]]
+    models += [m for part in (cfg["task_types"], cfg["reviewers"]) for one in part.values() for m in one["models"]]
+    return [m for m in dict.fromkeys(models) if m]
+
+
+GET = {"opencode": "OpenCode is missing: npm install -g opencode-ai (needs Node.js)",
+       "claude-code": "Claude Code is missing, and the settings use it: install it, or give those roles other models",
+       "codex": "Codex is missing, and the settings use it: npm install -g @openai/codex, or give those roles other models"}
+
+
+def notes(cfg):
+    """Things worth knowing that stop nothing."""
+    out = list(cfg["warnings"])
+    if any(m.startswith("codex:") for m in used_models(cfg)):
+        out.append("Codex can write only in its own folder, but it can read every file your account can, also outside "
+                   "the project: AgentOps cannot limit that")
+    if not cfg["repos"]:
+        out.append("no repos: in the settings, so the watcher has nothing to watch")
+    return out
 
 
 def write_settings(copilot):
@@ -56,29 +71,34 @@ def problems(copilot):
         found.append("Python 3.11 or newer is needed")
     if not shutil.which("git"):
         found.append("git is missing: winget install -e --id Git.Git")
-    if not shutil.which("opencode"):
-        found.append("OpenCode is missing: npm install -g opencode-ai (needs Node.js)")
     if not os.path.isfile(config.PATH):
-        return found + ["no settings file yet: run python install.py (add --copilot for GitHub Copilot only)"]
+        return found + ([] if shutil.which("opencode") else [GET["opencode"]]) + ["no settings file yet: run python install.py (add --copilot for GitHub Copilot only)"]
     try:
         cfg = config.load()
+        projects = [config.load(name) for name in cfg["repos"]]          # their own settings can be wrong too
     except ImportError:
         return found + ["PyYAML is missing: pip install -r requirements.txt"]
     except ValueError as exc:
         return found + [str(exc)]
-    models = used_models(cfg)
+    models = list(dict.fromkeys(m for c in (cfg, *projects) for m in used_models(c)))
+    for name in sorted({config.split_model(m)[0] for m in models}, key=config.HARNESSES.index):
+        if not shutil.which(harness.PROGRAM[name]):
+            found.append(GET[name])
     if copilot:
         others = [m for m in models if not m.startswith("github-copilot/")]
-        if cfg["final"]["harness"] != "opencode":
-            others.append(f"the final review on {cfg['final']['harness']}")
         if others:
             found.append(f"not Copilot only: {', '.join(others)}. Edit {config.PATH}")
+    for name, entry in cfg["repos"].items():
+        if not os.path.isdir(entry["path"]):
+            found.append(f"repos.{name}: {entry['path']} is not a folder")
+    local = [m.split("/", 1)[1] for m in models if m.startswith("ollama/")]
+    if local:
+        have = output("ollama", "list")
+        found += [f"the local model {m} is not there: ollama pull {m}" for m in local if m not in have]
     providers = output("opencode", "auth", "list")
     for prefix, label in (("github-copilot/", "GitHub Copilot"), ("openrouter/", "OpenRouter")):
         if any(m.startswith(prefix) for m in models) and label not in providers:
             found.append(f"not signed in to {label}: the user runs `opencode auth login`")
-    if cfg["final"]["harness"] == "claude-code" and not shutil.which("claude"):
-        found.append("the final review uses Claude Code, which is missing: install it, or set roles.final to opencode")
     return found
 
 

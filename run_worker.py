@@ -102,7 +102,7 @@ def run_model(model, worktree, prompt, log_path, timeout, stall, meta):
         log.flush()
         p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL if opencode else subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=env,
-                             cwd=None if opencode else worktree, shell=opencode and os.name == "nt")
+                             cwd=None if opencode else harness.folder(worktree), shell=opencode and os.name == "nt")
 
         def feed():
             try:

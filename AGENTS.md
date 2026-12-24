@@ -4,21 +4,23 @@
 
 Run these from the repository folder. Stop and tell the user when a step needs them.
 
-1. Ask which models to use: **GitHub Copilot only** (usual at work), OpenRouter with Claude Code, or a local model.
+1. Ask which models to use: **GitHub Copilot only** (usual at work), OpenRouter with Claude Code, Claude Code
+   for everything, or a local model.
 2. `python -m pip install -r requirements.txt`, then `python agentops.py init --provider copilot` (or `openrouter`,
-   `local`). It writes `~/.agentops/config.yaml` unless there is one, and lists repositories with a `tasks/` folder to
+   `claude`, `local`). It writes `~/.agentops/config.yaml` unless there is one, and lists repositories with a `tasks/` folder to
    add with `--repo name=path`.
 3. `python agentops.py connect all` hooks up Claude Code and OpenCode, whichever are installed. Ask the user before making OpenCode
    start with the agentops agent (`python setup_opencode.py --default`).
-4. `python agentops.py doctor` (add `--copilot` for Copilot only). Act on each line starting with ✗; install missing
+4. `python agentops.py doctor` (add `--copilot` for Copilot only). Act on each line starting with ✗, and tell the user about each
+   line starting with !; install missing
    tools only with the user's agreement.
-5. Prove the sign-in with one real request: `opencode run -m github-copilot/gpt-6-luna "Reply OK"`. A "not licensed"
+5. Prove the sign-in with one real request, such as `opencode run -m github-copilot/gpt-6-luna "Reply OK"`. A "not licensed"
    error means the signed-in GitHub account has no Copilot seat.
 6. `python -m pip install pytest` and `python -m pytest -q tests` should pass.
 
 ## MCP servers for investigation (only if the user wants them)
 
-README.md, "MCP tools for investigation", shows the settings format.
+docs/configuration.md, "MCP tools for investigation", shows the settings format.
 
 1. Ask which MCP server to use, what it may reach and which of its tools are wanted. Do not pick or install one yourself.
 2. Before connecting a work system, ask the user to confirm that the model provider for `task_types.investigation.models`
@@ -45,6 +47,10 @@ README.md, "MCP tools for investigation", shows the settings format.
 A session hands coding to AgentOps by writing the task file in the target repository's `tasks/` folder with
 `status: todo` and `from` set to its session id. It does not run `loop.py` itself: the watcher (`python loop.py --watch`)
 picks the file up and marks it `done` or `blocked`.
+
+One task is the normal answer. Use several only for coding pieces with separate files and a check each, or for independent
+questions (`type: investigation`); `python plan.py --repo PATH --goal-file FILE` makes and checks such a plan. Show the user
+the plan before starting it: its `checks` run on their computer.
 
 Start each independent worker task in a fresh session. Write a concise brief with the goal,
 target checkout and branch, relevant files, constraints, and acceptance checks. Include only

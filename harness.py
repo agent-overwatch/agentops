@@ -19,8 +19,8 @@ import gate
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROGRAM = {"opencode": "opencode", "claude-code": "claude", "codex": "codex"}
-# the sign-in variables each program may see; gate.safe_env() takes every other key out of a worker's environment
-KEYS = {"opencode": ("OPENROUTER_",), "claude-code": ("ANTHROPIC_",), "codex": ("CODEX_API_KEY", "OPENAI_API_KEY")}
+# the sign-in variables each program may see; gate.safe_env() takes the others out of a worker's environment
+KEYS = {"opencode": ("OPENROUTER_", "OPENAI_API_KEY"), "claude-code": ("ANTHROPIC_", "CLAUDE_CODE_OAUTH_TOKEN"), "codex": ("CODEX_API_KEY", "OPENAI_API_KEY")}
 READ_TOOLS = "Read,Grep,Glob"
 
 
@@ -29,6 +29,11 @@ def program(harness):
     if not exe:
         raise RuntimeError(f"{PROGRAM[harness]} is not installed, and the settings use it")
     return exe
+
+
+def folder(path):
+    """The folder to run in. Claude Code refuses to work in one written with a short Windows name (ABCDEF~1)."""
+    return os.path.realpath(path)
 
 
 def env(harness):
