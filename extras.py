@@ -134,7 +134,8 @@ def given(extra):
 
 def prompt_text(extra, worktree):
     """Text to add to the role's prompt: "" when nothing is listed."""
-    parts = [f"# Skill: {name}\n\n{_read(find_skill(name, worktree))}" for name in extra["skills"]]
+    parts = [f"# Instructions for this role\n\n{extra['instructions'].strip()}"] if extra.get("instructions") else []
+    parts += [f"# Skill: {name}\n\n{_read(find_skill(name, worktree))}" for name in extra["skills"]]
     parts += [f"# Reference: {name}\n\n{_read(find_file(name, worktree))}" for name in extra["knowledge"]]
     parts += knowledge_bases(extra.get("knowledge_bases", []), worktree)
     lessons = lessons_path(worktree)

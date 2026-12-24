@@ -83,3 +83,15 @@ def test_a_broken_opencode_database_is_left_out(tmp_path, monkeypatch):
 def test_workers_may_not_touch_the_lessons():
     with open(os.path.join(os.path.dirname(learn.__file__), "templates", "opencode.json"), encoding="utf-8") as f:
         assert json.load(f)["permission"]["bash"]["*.agentops/learning*"] == "deny"
+
+
+def test_the_learner_run_is_logged_as_learning(tmp_path, monkeypatch):
+    monkeypatch.setattr(learn.config, "load", lambda: {"learner": "p/m"})
+    monkeypatch.setattr(learn.loop, "opencode_verdict", lambda *a: "ok")
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    assert learn.ask_model("prompt") == "ok"
+    [log] = (tmp_path / "logs").glob("learn-*.jsonl")
+    lines = log.read_text(encoding="utf-8").splitlines()
+    first = json.loads(lines[0])
+    assert first["kind"] == "learning" and first["model"] == "p/m" and first["answer"] is True
+    assert json.loads(lines[-1])["status"] == "done"

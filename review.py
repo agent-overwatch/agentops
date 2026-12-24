@@ -5,6 +5,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ap = argparse.ArgumentParser()
 ap.add_argument("--worktree", required=True)
 ap.add_argument("--base", default="main")
+ap.add_argument("--quiet", action="store_true", help="print only the cost and the path of the review")
 a = ap.parse_args()
 wt = os.path.abspath(a.worktree)
 diff = subprocess.run(["git", "-C", wt, "diff", "--merge-base", a.base], capture_output=True, check=True).stdout
@@ -28,4 +29,4 @@ if not os.path.exists(out):
 dest = os.path.join(wt, ".agentops", "REVIEW.md")   # hidden from git, so it can't be committed
 os.replace(out, dest)
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-print(open(dest, encoding="utf-8", errors="replace").read())
+print(f"review: {dest}" if a.quiet else open(dest, encoding="utf-8", errors="replace").read())

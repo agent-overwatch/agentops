@@ -7,7 +7,7 @@ import sqlite3
 
 from hosts import may_open_pr, pr_links
 
-from .claude_code import role
+from .claude_code import role, usage_entries
 from .common import (CODING_COMMAND, ISSUE_COMMAND, LOG_LINES, describe, find_issue, folder, issue_link,
                      readable)
 
@@ -35,10 +35,11 @@ def waiting():
 def summarize(db, row):
     """One session row plus its messages and parts, as the same summary the Claude Code adapter builds."""
     t = {"start": row["time_created"] / 1000, "model": None, "title": row["title"], "events": [], "tools": 0,
-         "out": {}, "in": {}, "stop": None, "say": "", "asked": "", "prompts": [], "tool": "", "skills": [], "edits": [], "prs": {},
+         "out": {}, "in": {}, "cache_read": {}, "cache_write": {}, "when": {}, "stop": None, "say": "", "asked": "", "prompts": [], "tool": "", "skills": [], "edits": [], "prs": {},
          "issue": None, "cwd": row["directory"], "reviewing": False, "coded": False, "cost": 0.0}
     roles = {}
-    for message in db.execute("select id, data from message where session_id = ? order by time_created", (row["id"],)):
+    for message in db.execute("select id, time_created, data from message where session_id = ? order by time_created",
+                              (row["id"],)):
         data = json.loads(message["data"])
         roles[message["id"]] = data.get("role")
         if data.get("role") != "assistant":
@@ -49,7 +50,10 @@ def summarize(db, row):
         tokens = data.get("tokens") or {}
         cache = tokens.get("cache") or {}
         t["out"][message["id"]] = tokens.get("output") or 0
-        t["in"][message["id"]] = sum((tokens.get("input") or 0, cache.get("read") or 0, cache.get("write") or 0))
+        t["in"][message["id"]] = tokens.get("input") or 0
+        t["cache_read"][message["id"]] = cache.get("read") or 0
+        t["cache_write"][message["id"]] = cache.get("write") or 0
+        t["when"][message["id"]] = message["time_created"] / 1000
         t["cost"] += data.get("cost") or 0
         t["stop"] = ("end_turn" if data.get("error") or data.get("finish") == "stop"
                      else "tool_use" if data.get("finish") else None)
@@ -138,8 +142,12 @@ def sessions(hours, now, skip=()):
             if row["id"] in blocked:
                 t = dict(t, stop="tool_use", tool="AskUserQuestion", say=t["say"] or "OpenCode is asking for permission")
             working = now - last < 90 and t["stop"] != "end_turn" and row["id"] not in blocked
+            used_usage = []
+            for i, u in enumerate(used):
+                used_usage += usage_entries(u, row["id"], "planner" if i == 0 else "planner-helper")
             tasks[row["id"]] = {
                 "cost": 0.0, "tokens": sum(sum(u["out"].values()) for u in used), "used": used, "runs": [],
+                "usage": used_usage,
                 "edits": [], "title": t["title"] or row["id"][:8], "model": t["model"], "agents": agents,
                 "state": "working" if working else "waiting", "events": t["events"][-8:], "last": last,
                 "skills": t["skills"], "harness": "OpenCode", "issue": issue_link(t), "final_review": False,

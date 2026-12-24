@@ -8,6 +8,7 @@
 It runs only when asked, with the model in roles.learner. It changes nothing by itself: an accepted rule goes into the
 project's lessons file under ~/.agentops/learning, which workers read. It never touches settings or safety checks."""
 import argparse
+import datetime as dt
 import glob
 import json
 import os
@@ -24,6 +25,7 @@ import gate
 import loop
 from adapters import claude_code, opencode
 from adapters.common import readable
+from taskfile import session_id
 
 KINDS = ("rule", "skill", "knowledge", "task", "model")
 MAX_RULES = 20
@@ -76,6 +78,8 @@ def sessions(project, hours):
 
     runs = []
     for path in glob.glob(os.path.join(dashboard.HERE, "logs", "*.jsonl")):
+        if os.path.basename(path) == "usage.jsonl":     # one line per model call, not a worker run
+            continue
         if now - os.path.getmtime(path) <= hours * 3600:
             runs.append(dashboard.parse(path))
     tasks = claude_code.sessions(hours, now)
@@ -188,7 +192,24 @@ def ask_model(prompt):
     model = config.load()["learner"]
     with tempfile.TemporaryDirectory() as empty:        # an empty folder: the model has nothing to read or change
         os.makedirs(os.path.join(empty, ".agentops"))
-        return loop.opencode_verdict(empty, model, prompt)
+        logs = os.path.join(dashboard.HERE, "logs")
+        os.makedirs(logs, exist_ok=True)
+        log = os.path.join(logs, f"learn-{time.strftime('%Y%m%d-%H%M%S')}.jsonl")
+        started, status, previous = time.time(), "error", loop.USAGE_ROLE
+        loop.USAGE_ROLE = "learner"
+        with open(log, "a", encoding="utf-8") as f:       # so the dashboard shows that the learner is working
+            f.write(json.dumps({"type": "agentops_start", "model": model, "kind": "learning", "answer": True,
+                                "at": dt.datetime.now().isoformat(), "title": "learn: suggestions from recent sessions",
+                                "worktree": empty, "pid": os.getpid(), "session": session_id()}) + "\n")
+        try:
+            said = loop.opencode_verdict(empty, model, prompt, log)
+            status = "done"
+            return said
+        finally:
+            loop.USAGE_ROLE = previous
+            with open(log, "a", encoding="utf-8") as f:
+                f.write("\n" + json.dumps({"type": "agentops_end", "status": status,
+                                           "seconds": round(time.time() - started)}) + "\n")
 
 
 def main():

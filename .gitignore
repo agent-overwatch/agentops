@@ -1,2 +1,5 @@
 logs/
 __pycache__/
+
+# Your own task files are private working notes: the watcher reads them from disk, git is not involved.
+/tasks/

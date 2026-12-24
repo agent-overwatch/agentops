@@ -65,7 +65,7 @@ def test_final_review_prompt_gets_its_list(tmp_path, monkeypatch, project):
     settings(tmp_path, monkeypatch, "roles:\n  final:\n    harness: opencode\n    models: [a/b]\n"
                                     "    knowledge: [docs/api.md]\n")
     seen = []
-    monkeypatch.setattr(loop, "opencode_verdict", lambda worktree, model, text: seen.append(text) or "VERDICT: PASS")
+    monkeypatch.setattr(loop, "opencode_verdict", lambda worktree, model, text, log=None: seen.append(text) or "VERDICT: PASS")
     monkeypatch.setattr(loop.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
     loop.real_verdict(str(project), {"body": "b", "skills": [], "knowledge": [], "knowledge_bases": []}, None)
     assert "GET /items" in seen[0] and seen[0].startswith("You are the final reviewer")

@@ -21,7 +21,8 @@ def add_skills(t, names):
 def tail(path):
     """Feeds the new complete lines of a Claude Code transcript into its running summary."""
     t = TAILS.setdefault(path, {"offset": 0, "start": None, "model": None, "title": None, "events": [], "tools": 0,
-                                "out": {}, "in": {}, "stop": None, "say": "", "asked": "", "prompts": [], "tool": "", "skills": [], "edits": [], "prs": {}, "pending": {},
+                                "out": {}, "in": {}, "cache_read": {}, "cache_write": {}, "cache_write_1h": {}, "when": {}, "stop": None, "say": "",
+                                "asked": "", "prompts": [], "tool": "", "skills": [], "edits": [], "prs": {}, "pending": {},
                                 "issue": None, "cwd": None, "reviewing": False, "coded": False})
     with open(path, "rb") as f:
         f.seek(t["offset"])
@@ -64,8 +65,13 @@ def tail(path):
         t["model"], t["stop"] = msg.get("model") or t["model"], msg.get("stop_reason")
         usage = msg.get("usage") or {}
         t["out"][msg.get("id")] = usage.get("output_tokens", 0)     # repeated per block, so keyed by message
-        t["in"][msg.get("id")] = sum(usage.get(k) or 0 for k in
-                                     ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+        t["in"][msg.get("id")] = usage.get("input_tokens") or 0
+        t["cache_read"][msg.get("id")] = usage.get("cache_read_input_tokens") or 0
+        hour = (usage.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0     # these cost more
+        t["cache_write"][msg.get("id")] = max((usage.get("cache_creation_input_tokens") or 0) - hour, 0)
+        t["cache_write_1h"][msg.get("id")] = hour
+        if e.get("timestamp"):      # dated per message, so a session spanning days is counted by day, not at its end
+            t["when"][msg.get("id")] = dt.datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00")).timestamp()
         for block in msg.get("content") or []:
             if block.get("type") == "tool_use":
                 t["tools"] += 1
@@ -128,6 +134,22 @@ def role(title):
     return "Coding" if re.search(r"\b(cod(e|ing)|implement|fix|build)\b", low) else "Helpers"
 
 
+def usage_entries(u, session, role_name):
+    """One usage record per message, dated at that message: a session spanning days is counted by day."""
+    when = u.get("when") or {}
+    out = []
+    for mid in u["in"]:
+        tokens = {"input": u["in"].get(mid, 0), "output": u["out"].get(mid, 0),
+                  "cache_read": u["cache_read"].get(mid, 0), "cache_write": u["cache_write"].get(mid, 0)}
+        hour = (u.get("cache_write_1h") or {}).get(mid)
+        if hour:
+            tokens["cache_write_1h"] = hour
+        if any(tokens.values()):
+            out.append({"role": role_name, "model": u["model"], "session": session,
+                        "ts": when.get(mid), "tokens": tokens})
+    return out
+
+
 def sessions(hours, now):
     tasks = {}
     for main in glob.glob(os.path.join(CLAUDE, "*", "*.jsonl")):
@@ -161,8 +183,12 @@ def sessions(hours, now):
                            "id": os.path.basename(path)[:-len(".jsonl")]})
         working = silent < 90 and t["stop"] != "end_turn"
         used = [t, *(tail(p) for p in subs)]
+        usage = []
+        for i, u in enumerate(used):
+            usage += usage_entries(u, os.path.basename(session), "planner" if i == 0 else "planner-helper")
         tasks[os.path.basename(session)] = {
             "cost": 0.0, "tokens": sum(sum(u["out"].values()) for u in used), "used": used, "runs": [], "edits": [],
+            "usage": usage,
             "title": t["title"] or os.path.basename(session)[:8], "model": t["model"], "agents": agents,
             "state": "working" if working else "waiting", "events": t["events"][-8:], "last": now - silent, "skills": t["skills"],
             "harness": "Claude Code", "issue": issue_link(t), "final_review": t["reviewing"],

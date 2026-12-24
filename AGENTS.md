@@ -4,19 +4,23 @@
 
 Run these from the repository folder. Stop and tell the user when a step needs them.
 
-1. Ask which models to use: **GitHub Copilot only** (usual at work) or the default (OpenRouter and Claude Code).
-2. `python install.py --copilot` (drop `--copilot` for the default). It installs the Python requirement, adds the
-   OpenCode agent and plugin, and creates `~/.agentops/config.yaml` if there is none. Ask whether OpenCode should
-   start with the `agentops` agent; only then add `--default-agent`.
-3. Act on each `TODO:` line it prints. Install missing tools only with the user's agreement. Re-check with
-   `python install.py --check --copilot`.
-4. Prove the sign-in with one real request: `opencode run -m github-copilot/gpt-6-luna "Reply OK"`. A "not licensed"
+1. Ask which models to use: **GitHub Copilot only** (usual at work), OpenRouter with Claude Code, Claude Code
+   for everything, or a local model.
+2. `python -m pip install -r requirements.txt`, then `python agentops.py init --provider copilot` (or `openrouter`,
+   `claude`, `local`). It writes `~/.agentops/config.yaml` unless there is one, and lists repositories with a `tasks/` folder to
+   add with `--repo name=path`.
+3. `python agentops.py connect all` hooks up Claude Code and OpenCode, whichever are installed. Ask the user before making OpenCode
+   start with the agentops agent (`python setup_opencode.py --default`).
+4. `python agentops.py doctor` (add `--copilot` for Copilot only). Act on each line starting with ✗, and tell the user about each
+   line starting with !; install missing
+   tools only with the user's agreement.
+5. Prove the sign-in with one real request, such as `opencode run -m github-copilot/gpt-6-luna "Reply OK"`. A "not licensed"
    error means the signed-in GitHub account has no Copilot seat.
-5. `python -m pip install pytest` and `python -m pytest -q tests` should pass.
+6. `python -m pip install pytest` and `python -m pytest -q tests` should pass.
 
 ## MCP servers for investigation (only if the user wants them)
 
-README.md, "MCP tools for investigation", shows the settings format.
+docs/configuration.md, "MCP tools for investigation", shows the settings format.
 
 1. Ask which MCP server to use, what it may reach and which of its tools are wanted. Do not pick or install one yourself.
 2. Before connecting a work system, ask the user to confirm that the model provider for `task_types.investigation.models`
@@ -37,3 +41,20 @@ README.md, "MCP tools for investigation", shows the settings format.
 ## Working on this code
 
 `README.md` explains the parts. Tests: `python -m pytest -q tests`. Keep changes small and add a test for new logic.
+
+## Handing off tasks, including voice requests
+
+A session hands coding to AgentOps by writing the task file in the target repository's `tasks/` folder with
+`status: todo` and `from` set to its session id. It does not run `loop.py` itself: the watcher (`python loop.py --watch`)
+picks the file up and marks it `done` or `blocked`.
+
+One task is the normal answer. Use several only for coding pieces with separate files and a check each, or for independent
+questions (`type: investigation`); `python plan.py --repo PATH --goal-file FILE` makes and checks such a plan. Show the user
+the plan before starting it: its `checks` run on their computer.
+
+Start each independent worker task in a fresh session. Write a concise brief with the goal,
+target checkout and branch, relevant files, constraints, and acceptance checks. Include only
+prior decisions necessary for this task. Leave out conversation transcripts, full earlier
+specs and raw logs by default. Refer to specific files or sections for additional detail.
+For retries, pass the unresolved findings and relevant failure excerpts. For review, supply
+the brief, relevant changes and check results. Preserve the user's scope and safety constraints.

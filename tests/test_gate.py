@@ -48,3 +48,10 @@ def test_checks_do_not_see_secrets(worktree, monkeypatch):
     report = gate.run(str(worktree), task(allowed=["*"], checks=[cmd]))
     assert report["checks"][0]["ok"] is True
     assert report["ok"] is True
+
+
+def test_overlap_of_file_lists():
+    assert gate.overlap(["src/*"], ["src/app.py"]) and gate.overlap(["src/*"], ["src/web/*"])
+    assert gate.overlap(["a.py", "b.py"], ["b.py"]) and gate.overlap(["*.md"], ["docs/*"])
+    assert not gate.overlap(["src/a.py"], ["src/b.py"]) and not gate.overlap(["src/*"], ["docs/*"])
+    assert not gate.overlap(["src/*.py"], ["src/*.css"]) and not gate.overlap([], ["src/*"])

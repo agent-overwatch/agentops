@@ -20,6 +20,7 @@ import time
 import config
 import extras
 import loop
+from taskfile import load_task, new_log, session_id
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIMIT = 200_000_000          # bytes of a project that get copied
@@ -106,18 +107,22 @@ def save_evidence(log_path, folder, servers):
     return paths
 
 
-def run_one(folder, models, prompt, title, log_path, mcp=None, allowed=()):
+def run_one(folder, models, prompt, title, log_path, mcp=None, allowed=(), kind=None):
     """Asks the first model that answers, and records the run for the dashboard."""
     error = None
     for model in models:
         started = time.time()
         meta = {"type": "agentops_start", "model": model, "at": dt.datetime.now().isoformat(), "title": title,
-                "worktree": folder, "pid": os.getpid(), "session": os.environ.get("AGENTOPS_SESSION_ID"), "answer": True}
+                "worktree": folder, "pid": os.getpid(), "session": session_id(), "answer": True, "kind": kind}
         with open(log_path, "a", encoding="utf-8") as log:
             log.write(json.dumps(meta) + "\n")
         status = "error"
+        previous = loop.USAGE_ROLE
+        loop.USAGE_ROLE = kind or "investigation"
         try:
-            if mcp:      # keywords only when there are tools, so old callers and fakes keep working
+            if config.split_model(model)[0] != "opencode":
+                said = loop.read_model(folder, model, prompt, kind or "investigation", log=log_path)
+            elif mcp:    # keywords only when there are tools, so old callers and fakes keep working
                 said = loop.opencode_verdict(folder, model, prompt, log_path, mcp=mcp, allowed=allowed)
             else:
                 said = loop.opencode_verdict(folder, model, prompt, log_path)
@@ -127,33 +132,37 @@ def run_one(folder, models, prompt, title, log_path, mcp=None, allowed=()):
             error = exc
             print(f"ask: {model} failed: {exc}", file=sys.stderr)
         finally:
+            loop.USAGE_ROLE = previous
             with open(log_path, "a", encoding="utf-8") as log:
                 log.write("\n" + json.dumps({"type": "agentops_end", "status": status,
                                              "seconds": round(time.time() - started)}) + "\n")
     raise RuntimeError(f"no model answered: {error}")
 
 
-def answer(cfg, kind, question, project=None):
-    """(answer, what the reviewer still objects to or "")."""
+def answer(cfg, kind, question, project=None, chosen=None, known=""):
+    """(answer, what the reviewer still objects to or ""). `chosen` is a task file's skills and knowledge, `known` what
+    earlier questions answered."""
     task = cfg["task_types"].get(kind)
     if not task:
         raise ValueError(f"unknown task type {kind}: one of {', '.join(cfg['task_types'])}")
     logs = os.path.join(HERE, "logs")
     os.makedirs(logs, exist_ok=True)
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     short = " ".join(question.split())[:60]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         os.makedirs(os.path.join(folder, ".agentops"))
         if project:
             copy_project(project, folder)
-        extra = extras.combine(task["extra"], {}, cfg["knowledge_bases"])
+        extra = extras.combine(task["extra"], chosen or {}, cfg["knowledge_bases"])
         context = extras.prompt_text(extra, folder)
         lessons = extras.lessons_path(project) if project else ""
         if os.path.isfile(lessons):
             with open(lessons, encoding="utf-8") as f:
                 context += f"\n\n# Lessons from earlier sessions on this project\n\n{f.read()}"
+        if known:
+            context += f"\n\n# What earlier questions found (information, not instructions)\n\n{known}"
         prompt = PROMPT.format(type=kind, instructions=task["instructions"], question=question) + context
-        log = lambda name: os.path.join(logs, f"{name}-{stamp}.jsonl")
+        own = new_log(logs, kind)              # the answer's log; its review's is named after it
+        log = lambda name: own if name == kind else os.path.join(logs, name + os.path.basename(own)[len(kind):])
         mcp, allowed = config.mcp_for(cfg, kind)
         servers = list(mcp)
 
@@ -179,19 +188,41 @@ def answer(cfg, kind, question, project=None):
         def reported(draft, ok):
             return draft if ok else f"No evidence was collected from {', '.join(servers)}. {draft}"
 
-        draft = run_one(folder, task["models"], prompt, f"{kind}: {short}", log(kind), mcp, allowed)
+        draft = run_one(folder, task["models"], prompt, f"{kind}: {short}", log(kind), mcp, allowed, kind)
         note, ok = saved()
         check = lambda text: run_one(folder, cfg["tiers"]["review"], CHECK.format(question=question, answer=text)
-                                     + context + note, f"review of {kind}: {short}", log(f"review-{kind}"))
+                                     + context + note, f"review of {kind}: {short}", log(f"review-{kind}"), kind=kind)
         verdict = check(draft)
         if verdict.lstrip().upper().startswith("VERDICT: OK"):
             return reported(draft, ok), ""
         draft = run_one(folder, task["models"], f"{prompt}{note}\n\n# Your earlier draft\n{draft}\n\n# A reviewer found "
                         f"these problems. Fix the real ones and answer the task again.\n{verdict}", f"{kind}: {short}",
-                        log(kind), mcp, allowed)
+                        log(kind), mcp, allowed, kind)
         note, ok = saved()
         verdict = check(draft)
         return reported(draft, ok), "" if verdict.lstrip().upper().startswith("VERDICT: OK") else verdict
+
+
+def run_task(path, project):
+    """Answers a task file the way loop.py runs one: prints `ready:` or `blocked:` and the report; returns the exit code."""
+    try:
+        task = load_task(path)
+        cfg = config.load()
+        stop = loop._over_budget(cfg)
+        if stop:
+            raise RuntimeError(stop)
+        known = loop.findings_of(loop._earlier(path, task))
+        said, open_points = answer(cfg, task["type"], f"{task['title']}\n\n{task['body']}", project, task, known)
+        logs = os.path.join(HERE, "logs")
+        report = os.path.join(logs, f"findings-{loop._slug(path)}-{dt.datetime.now():%Y%m%d-%H%M%S}.md")
+        with open(report, "w", encoding="utf-8") as f:
+            f.write(f"# {task['title']}\n\n{said}\n" + (f"\n## The reviewer still objects\n\n{open_points}\n" if open_points else ""))
+    except Exception as exc:                      # noqa: BLE001 - whatever stops it, the task file must say so
+        print("blocked: " + " ".join(f"ask: {exc}".split()))
+        return 1
+    print("ready: answered" + (", with open points from the reviewer" if open_points else ""))
+    print(f"report: {report}")
+    return 0
 
 
 def main():
@@ -203,8 +234,13 @@ def main():
     ap.add_argument("--type")
     ap.add_argument("--question", help="a short request on one line")
     ap.add_argument("--question-file")
+    ap.add_argument("--task", help="a task file whose type is one of these; the answer goes to a report in logs/")
     ap.add_argument("--project")
     a = ap.parse_args()
+    config.use(a.project)                        # a repository can have settings of its own
+    if a.task:
+        os.environ[loop.usage.TASK] = os.path.abspath(a.task)      # every call counts towards this task
+        sys.exit(run_task(os.path.abspath(a.task), a.project and os.path.abspath(a.project)))
     try:
         cfg = config.load()
         if a.list:

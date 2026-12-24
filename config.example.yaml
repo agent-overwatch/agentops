@@ -4,7 +4,7 @@
 
 roles:
   coder:
-    harness: opencode
+    harness: opencode                         # or claude-code, codex; "claude-code:haiku" names it for one model
     models:                                   # tried in order
       - openrouter/deepseek/deepseek-v4.1-flash-1017
       - openrouter/~z-ai/glm-flash-latest
@@ -27,7 +27,16 @@ roles:
     # harness: opencode                       # to finish without Claude:
     # models: [github-copilot/gpt-6.2-sol]
 
+  # planner: {models: [opus]}                 # python plan.py; the final reviewer's models when left out
+  # security:                                 # a reviewer of your own, beside the built-in one
+  #   kind: review
+  #   models: ["claude-code:opus"]
+  #   instructions: Look only for ways to read another customer's data.
+
 pull_requests: ask              # "auto": push and open one when checks, gate and final review have all passed
+
+# unblock_attempts: 2           # when the loop blocks a task, a frontier model diagnoses it and retries with notes; 0-3, 0 is off
+# unblock_model: sonnet         # model for that diagnosis; defaults to sonnet on Claude Code, roles.final's model on OpenCode
 
 # azure_devops:
 #   token: ""                    # personal access token, scope Code: read and write. Leave out to use `az login`.
@@ -43,6 +52,13 @@ pull_requests: ask              # "auto": push and open one when checks, gate an
 #       ADO_TOKEN: <read-only token>   # a token that can only read; never commit your own copy
 #     allow: [list_runs, 'get_*']             # tool names this server may expose; * is a wildcard, not * alone
 
+# repos:                         # watched for task files by `python loop.py --watch`
+#   agentops: C:/agentops        # short form: tasks in C:/agentops/tasks
+#   shop:
+#     path: C:/shop
+#     tasks: C:/agentops/tasks-shop   # long form: anywhere, but not inside another entry's tasks folder
+#     settings: {pull_requests: auto}  # laid over these settings for this repository
+
 # roles.learner (under roles above): models: [...]   # for python learn.py. It is sent what your sessions said.
 
 # task_types:                    # support and investigation are built in; change them or add your own (python ask.py --list)
@@ -56,4 +72,8 @@ pull_requests: ask              # "auto": push and open one when checks, gate an
 #     models: [openrouter/deepseek/deepseek-v4.1-flash-1017]
 
 limits:
-  openrouter_daily_usd: 2.50                  # a warning, not a stop
+  openrouter_daily_usd: 2.50                  # a warning, unless:
+  # stop_at_budget: true                      # start nothing new once it is spent
+  # fix_rounds: 2                             # tries to fix what the gate, checks or final review found
+  # worker_minutes: 40
+  # stall_seconds: 300

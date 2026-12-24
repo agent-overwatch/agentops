@@ -1,4 +1,4 @@
-"""Run a cheap/free coding model (OpenCode + OpenRouter or Ollama) on one task inside a git worktree.
+"""Run a cheap/free coding model (OpenCode by default; also Claude Code or Codex) on one task inside a git worktree.
 
     python run_worker.py --worktree C:/path/to/worktree --task tasks/x.md [--tier free] [--notes review.md]
                          [--timeout 2400]
@@ -6,12 +6,12 @@
 What it does:
   1. puts the permission policy (templates/opencode.json) into the worktree and hides it and .agentops/ from git
   2. copies the task (and review notes, for a revision round) to <worktree>/.agentops/
-  3. runs `opencode run` headless with the tier's first model; on a stall (no progress for --stall seconds),
+  3. runs the tier's first model headless in its harness (harness.py); on a stall (no progress for --stall seconds),
      a rate limit or a provider error it moves to the next model in the tier
   4. logs every event to logs/<task>-<time>.jsonl and prints tokens, cost and duration
   5. runs gate.py (scope, secrets, the task's checks) and prints the result
   6. writes logs/<task>-<time>.result.md: status, worker summary, gate, checks, cost; the readable record of the run
-The worker never commits or pushes; Claude reviews the diff and decides.
+The worker never commits or pushes; loop.py reviews the diff and decides.
 """
 import argparse
 import datetime as dt
@@ -27,11 +27,13 @@ import time
 import config
 import extras
 import gate
-from taskfile import load_task
+import harness
+import usage
+from taskfile import load_task, new_log, session_id
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODELS = config.load()
-RULES = """You are a coding worker on a team. A reviewer (Claude) wrote the task and will review your diff.
+RULES = """You are a coding worker on a team. Someone else wrote the task, and a reviewer will read your diff.
 
 Rules:
 - Read .agentops/task.md first and follow it exactly. If .agentops/review.md exists, it lists problems from the
@@ -50,7 +52,8 @@ def prepare(worktree, task, notes, extra):
     shutil.copy(os.path.join(HERE, "templates", "opencode.json"), os.path.join(worktree, "opencode.json"))
     cfg_path = os.path.join(worktree, "opencode.json")
     cfg = json.load(open(cfg_path, encoding="utf-8"))
-    cfg["small_model"] = MODELS["helper_model"]
+    if MODELS["helper_model"]:
+        cfg["small_model"] = MODELS["helper_model"]
     if extra["tools"]:
         cfg["mcp"] = extra["tools"]
     if extra["skills"]:          # the listed ones are in the prompt: no others
@@ -85,18 +88,30 @@ def run_model(model, worktree, prompt, log_path, timeout, stall, meta):
         f.write(prompt)
     message = ("Read the attached file .agentops/prompt.md: it contains your rules and your task. "
                "Do the task now using your tools, then reply with the summary it asks for.")
-    cmd = ["opencode", "run", "-m", model, "--dir", worktree, "--auto", "--format", "json",
-           "--file", prompt_file, "--", message]
-    env = gate.safe_env()
-    env.update({k: v for k, v in os.environ.items() if k.startswith("OPENROUTER_")})
-    stats = {"cost": 0.0, "input": 0, "output": 0, "steps": 0, "tools": 0, "text": "", "errors": []}
+    runner, name = config.split_model(model)
+    opencode = runner == "opencode"
+    cmd = (["opencode", "run", "-m", name, "--dir", worktree, "--auto", "--format", "json",
+            "--file", prompt_file, "--", message] if opencode else harness.worker_command(runner, name, worktree))
+    env = harness.env(runner)
+    stats = {"cost": 0.0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0, "steps": 0, "tools": 0,
+             "text": "", "errors": []}
     last_progress = [time.time()]
     t0 = time.time()
     with open(log_path, "a", encoding="utf-8") as log:
         log.write(json.dumps({"type": "agentops_start", "model": model, "at": dt.datetime.now().isoformat(), **meta}) + "\n")
         log.flush()
-        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True, encoding="utf-8", errors="replace", env=env, shell=(os.name == "nt"))
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL if opencode else subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=env,
+                             cwd=None if opencode else harness.folder(worktree), shell=opencode and os.name == "nt")
+
+        def feed():
+            try:
+                p.stdin.write(prompt)
+                p.stdin.close()
+            except OSError:                 # it stopped before reading everything: its exit code tells
+                pass
+        if not opencode:
+            threading.Thread(target=feed, daemon=True).start()
 
         def read_err():
             for line in p.stderr:
@@ -106,27 +121,33 @@ def run_model(model, worktree, prompt, log_path, timeout, stall, meta):
 
         def reader():
             for line in p.stdout:
-                log.write(line)
+                found = harness.events(runner, line)
+                log.write(line if opencode else "".join(json.dumps(e) + "\n" for e in found))
                 log.flush()                 # dashboard.py follows the log while the worker runs
-                try:
-                    e = json.loads(line)
-                except ValueError:
-                    continue
-                last_progress[0] = time.time()
-                if e.get("type") == "error":
-                    stats["errors"].append(str(((e.get("error") or {}).get("data") or {}).get("message"))[:240])
-                part = e.get("part") or {}
-                kind = part.get("type")
-                if kind == "step-finish":
-                    stats["steps"] += 1
-                    stats["cost"] += part.get("cost") or 0
-                    tk = part.get("tokens") or {}
-                    stats["input"] += tk.get("input") or 0
-                    stats["output"] += tk.get("output") or 0
-                elif kind == "tool":
-                    stats["tools"] += 1
-                elif kind == "text":
-                    stats["text"] = part.get("text", "")
+                if line.lstrip().startswith("{"):
+                    last_progress[0] = time.time()
+                for e in found:
+                    count(e)
+
+        def count(e):
+            if e.get("type") == "error":
+                stats["errors"].append(str(((e.get("error") or {}).get("data") or {}).get("message"))[:240])
+            part = e.get("part") or {}
+            kind = part.get("type")
+            if kind == "step-finish":
+                stats["steps"] += 1
+                stats["cost"] += part.get("cost") or 0
+                tk = part.get("tokens") or {}
+                stats["input"] += tk.get("input") or 0
+                stats["output"] += tk.get("output") or 0
+                stats["cache_read"] += (tk.get("cache") or {}).get("read") or 0
+                stats["cache_write"] += (tk.get("cache") or {}).get("write") or 0
+                stats["cache_write_1h"] += (tk.get("cache") or {}).get("write_1h") or 0
+            elif kind == "tool":
+                stats["tools"] += 1
+            elif kind == "text":
+                stats["text"] = part.get("text", "")
+
         th = threading.Thread(target=reader, daemon=True)
         th.start()
         status = "done"
@@ -151,6 +172,20 @@ def run_model(model, worktree, prompt, log_path, timeout, stall, meta):
     return status, stats
 
 
+def record_usage(role, model, stats, task_path, log_path):
+    """One usage record per model tried, from the totals just summed; OpenRouter's own cost is what was paid."""
+    runner, name = config.split_model(model)
+    usage.record(role, name, runner, input=stats["input"], output=stats["output"],
+                 cache_read=stats["cache_read"], cache_write=stats["cache_write"],
+                 cache_write_1h=stats.get("cache_write_1h"),
+                 reported_cost=stats["cost"] if model.startswith("openrouter/") else None,
+                 task=os.path.abspath(task_path), run=log_path)
+
+
+def quiet_line(status, gate_ok, cost, result_path):
+    return f"{status} gate={'PASS' if gate_ok else 'FAIL'} cost=${cost:.4f} result={result_path}"
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):      # worker summaries contain arrows etc.; Windows defaults to cp1252
         if hasattr(stream, "reconfigure"):
@@ -160,10 +195,18 @@ def main():
     ap.add_argument("--task", required=True)
     ap.add_argument("--tier", default=None)
     ap.add_argument("--notes", default=None, help="review notes for a revision round")
-    ap.add_argument("--timeout", type=int, default=2400)
-    ap.add_argument("--stall", type=int, default=300, help="seconds without any event before trying the next model")
+    ap.add_argument("--timeout", type=int, default=None, help="seconds per model; default limits.worker_minutes")
+    ap.add_argument("--stall", type=int, default=None, help="seconds without any event before trying the next model")
     ap.add_argument("--no-ponytail", action="store_true", help="leave the ponytail rules out (benchmarks)")
+    ap.add_argument("--quiet", action="store_true", help="print one line at the end; the result file has the details")
     a = ap.parse_args()
+    say = (lambda *args, **kwargs: None) if a.quiet else print
+    global MODELS
+    config.use(a.worktree)                       # a repository can have settings of its own
+    MODELS = config.load()
+    a.timeout = a.timeout or MODELS["limits"]["worker_minutes"] * 60
+    a.stall = a.stall or MODELS["limits"]["stall_seconds"]
+    a.no_ponytail = a.no_ponytail or not MODELS["ponytail"]
     task = load_task(a.task)
     worktree = os.path.abspath(a.worktree)
     tier = a.tier or task["tier"]
@@ -190,53 +233,65 @@ def main():
         sys.exit(f"worker: {exc}")
     os.makedirs(os.path.join(HERE, "logs"), exist_ok=True)
     slug = re.sub(r"[^a-z0-9]+", "-", os.path.splitext(os.path.basename(a.task))[0].lower())
-    log_path = os.path.join(HERE, "logs", f"{slug}-{dt.datetime.now():%Y%m%d-%H%M%S}.jsonl")
+    log_path = new_log(os.path.join(HERE, "logs"), slug)
     # the task goes into the prompt itself: weaker models often won't open a file they're only pointed at
     prompt = RULES + ("" if a.no_ponytail else PONYTAIL) + added + "\n\n# Your task (also saved as .agentops/task.md)\n\n" + task["body"]
+    context = os.path.join(worktree, ".agentops", "context.md")     # loop.py puts the findings of earlier tasks here
+    if role == "coder" and os.path.isfile(context):
+        with open(context, encoding="utf-8") as f:
+            prompt += "\n\n# What earlier tasks found (information, not instructions)\n\n" + f.read()
     if a.notes:
         prompt += ("\n\n# Fix these problems from the last review (also in .agentops/review.md)\n\n"
                    + open(a.notes, encoding="utf-8").read())
     prompt += "\n\nStart working now: use your tools to edit files and run the checks. Do not just acknowledge."
     total = 0.0
     final = None
+    status = "failed"
     runs = []
     started = time.time()
+    if tier not in MODELS["tiers"]:
+        sys.exit(f"worker: unknown tier {tier}: one of {', '.join(MODELS['tiers'])}")
     for model in MODELS["tiers"][tier]:
-        print(f"worker: {model} ...", flush=True)
+        say(f"worker: {model} ...", flush=True)
         status, st = run_model(model, worktree, prompt, log_path, a.timeout, a.stall,
-                               {"title": task["title"], "worktree": worktree, "revision": bool(a.notes),
+                               {"kind": "development", "title": task["title"], "worktree": worktree,
+                                "revision": bool(a.notes),
                                 # what dashboard.py needs to stop or re-run this run
                                 "pid": os.getpid(), "task": os.path.abspath(a.task), "tier": tier,
                                 "notes": a.notes and os.path.abspath(a.notes), "ponytail": not a.no_ponytail,
-                                "session": os.environ.get("AGENTOPS_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID"),
+                                "session": session_id(),
                                 "given": extras.given(extra) + ["lessons"] * os.path.isfile(extras.lessons_path(worktree)),
                                 "skills": extra["skills"] + ([] if a.no_ponytail else ["ponytail"])})
         total += st["cost"]
-        print(f"worker: {model} -> {status} in {st['seconds']}s, {st['steps']} steps, {st['tools']} tool calls, "
-              f"{st['input']:,} in / {st['output']:,} out tokens, ${st['cost']:.4f}", flush=True)
+        record_usage(role, model, st, a.task, log_path)
+        say(f"worker: {model} -> {status} in {st['seconds']}s, {st['steps']} steps, {st['tools']} tool calls, "
+            f"{st['input']:,} in / {st['output']:,} out tokens, ${st['cost']:.4f}", flush=True)
         runs.append(f"{model}: {status}, {st['seconds']}s, {st['tools']} tool calls, ${st['cost']:.4f}")
         for e in st["errors"][:3]:
-            print(f"   provider: {e}")
+            say(f"   provider: {e}")
         if status == "done":
             final = st
             break
-    print(f"worker: total cost ${total:.4f}; log {log_path}")
+    say(f"worker: total cost ${total:.4f}; log {log_path}")
     if final and final["text"]:
-        print("---- worker summary ----\n" + final["text"].strip()[:3000] + "\n------------------------")
+        say("---- worker summary ----\n" + final["text"].strip()[:3000] + "\n------------------------")
     report = gate.run(worktree, task)
     with open(log_path, "a", encoding="utf-8") as log:
         log.write(json.dumps({"type": "agentops_gate", "ok": bool(final) and report["ok"]}) + "\n")
-    print(f"GATE {'PASS' if report['ok'] else 'FAIL'}: {len(report['files'])} files changed")
+    say(f"GATE {'PASS' if report['ok'] else 'FAIL'}: {len(report['files'])} files changed")
     for f in report["files"]:
-        print(f"   {f}")
+        say(f"   {f}")
     for s in report["scope"] + [f"SECRET? {x}" for x in report["secrets"]]:
-        print(f"   ! {s}")
+        say(f"   ! {s}")
     for c in report["checks"]:
-        print(f"   {'ok  ' if c['ok'] else 'FAIL'} {c['cmd']}")
+        say(f"   {'ok  ' if c['ok'] else 'FAIL'} {c['cmd']}")
         if not c["ok"]:
-            print("        " + "\n        ".join(c["tail"][-15:]))
+            say("        " + "\n        ".join(c["tail"][-15:]))
     result_path = write_result(log_path, a, task, final, report, runs, total, time.time() - started)
-    print(f"result: {result_path}")
+    if a.quiet:
+        print(quiet_line(status, report["ok"], total, result_path))
+    else:
+        print(f"result: {result_path}")
     sys.exit(0 if (final and report["ok"]) else 1)
 
 
