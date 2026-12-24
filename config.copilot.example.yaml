@@ -1,5 +1,5 @@
 # Everything on your GitHub Copilot sign-in in OpenCode: nothing goes to OpenRouter or Claude.
-# `python install.py --copilot` copies this to ~/.agentops/config.yaml. `opencode models github-copilot` lists the names
+# `python agentops.py init --provider copilot` writes a short version; or copy this to ~/.agentops/config.yaml. `opencode models github-copilot` lists the names
 # your licence offers. Premium models use more of your Copilot allowance.
 
 roles:

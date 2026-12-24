@@ -26,14 +26,22 @@ python -m pytest -q tests
 
 ## Where things are
 
+[How it works](docs/how-it-works.md) shows how these connect.
+
 | File | What it does |
 |---|---|
 | `loop.py`, `run_worker.py`, `review.py` | The task run: worker, review, gate, final verdict; the watcher |
 | `plan.py`, `ask.py` | Goal to task files; questions such as investigations |
 | `harness.py` | How OpenCode, Claude Code and Codex are started, limited and read |
 | `gate.py`, `finish.py` | File, secret and check rules; the commit |
-| `dashboard.py`, `adapters/` | The live view; one adapter per harness |
+| `taskfile.py` | Reads and updates task files |
+| `dashboard.py`, `adapters/` | The live view; the adapters read Claude Code and OpenCode sessions |
+| `usage.py`, `prices.json` | Tokens, what was paid and the list price |
 | `hosts.py`, `open_pr.py` | GitHub and Azure DevOps |
-| `config.py`, `extras.py` | Settings; skills and knowledge |
+| `config.py`, `models.json`, `extras.py` | Settings; built-in models and tiers; skills and knowledge |
+| `mcp_tools.py` | Lists the tools of the MCP servers in the settings |
+| `learn.py` | Suggests rules from earlier sessions |
+| `agentops.py`, `install.py`, `setup_opencode.py`, `autostart.ps1` | Setup, `doctor` and `connect` |
+| `templates/`, `claude/`, `opencode/` | Worker limits and prompts; the Claude Code skill; the OpenCode agent and plugin |
 
 By contributing you agree that your work is under the MIT licence.
