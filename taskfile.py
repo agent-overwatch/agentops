@@ -21,6 +21,7 @@ settings; ask.py runs it), or `join`, which merges the branches of the `after` t
 what the questions among them found.
 `allowed` / `forbidden`: comma-separated globs relative to the worktree. `checks`: commands separated by " | ". `finish` (optional): commands
 run before the checks and the commit, for things like a version bump.
+`base` (optional): a branch to start from. `work_item` (optional): an Azure DevOps number to link.
 `pull_request: no` keeps `pull_requests: auto` from opening one for a part of a larger plan.
 `status` (`planned`, `todo`, `running`, `diagnosing`, `done`, `blocked`, `cancelled`) is what the watcher picks up; the watcher writes
 `result`, `reason` and `pid`. A file that says `planned`, or has no `status`, is never picked up. `resume: <notes file>` (written by the

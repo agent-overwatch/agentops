@@ -1,9 +1,59 @@
 # How AgentOps works
 
-Two pictures: what happens to **one task** in the loop, and how **one session** runs **several tasks**.
-Commands and settings are in the [README](../README.md).
+The pictures: how the **parts** connect, what happens to **one task** in the loop, and how **one goal** becomes
+**several tasks**. Commands are in the [README](../README.md), settings in [Configuration](configuration.md).
 
-## 1. One task through the loop (`loop.py`)
+## 1. The parts
+
+```mermaid
+flowchart TD
+    Y(["You, in a Claude Code or OpenCode session<br/>(agentops skill or agent), or a terminal"])
+    CF[("Settings<br/>~/.agentops/config.yaml")]
+    subgraph AO["AgentOps, on your computer"]
+        P["Planner<br/>plan.py"]
+        TF[("Task files<br/>tasks/*.md in your repository")]
+        W["Watcher<br/>loop.py --watch"]
+        LO["Coding loop, one per task<br/>loop.py: worker, reviews,<br/>gate, final review"]
+        AS["Questions<br/>ask.py: answer, review"]
+        H["Harness, with the limits of harness.py<br/>OpenCode, Claude Code or Codex"]
+        WT[("Git worktree<br/>branch factory/&lt;task&gt;")]
+        LG[("logs/<br/>runs, reports, usage")]
+        D["Dashboard, dashboard.py<br/>shows it all; starts, retries, cancels and answers tasks"]
+    end
+    M(["Models"])
+    MCP(["MCP servers, allowed tools only<br/>(through OpenCode)"])
+    PR(["Pull request<br/>open_pr.py, GitHub or Azure DevOps"])
+
+    Y -- "a goal" --> P
+    Y -- "a task" --> TF
+    P --> TF
+    CF -.-> AO
+    TF --> W
+    W -- "coding task" --> LO
+    W -- "question" --> AS
+    LO --> WT
+    LO --> H
+    AS --> H
+    LO --> LG
+    AS --> LG
+    LG --> D
+    H --> M
+    H --> MCP
+    WT -- "ready" --> PR
+```
+
+- **You talk to one session** (or the terminal). It plans; the workers behind the watcher do the work.
+- **Task files are the hand-over point.** A plan, a session or the dashboard writes them, and the watcher writes the
+  result back. Only a single question can skip them, straight to `ask.py`.
+- **Code runs in a worktree of its own; questions read a throwaway copy.** Your checkout is not touched.
+- **Every role** (planner, worker, reviewers) reaches its model through the harness your settings give it.
+- **Settings are read only from your home folder**, so a project you download cannot change them.
+- **The dashboard reads** `logs/`, the task files, and the sessions Claude Code and OpenCode keep on this computer.
+- Beside these: `learn.py` suggests rules from your sessions when you ask, and `agentops.py` sets everything up.
+
+[CONTRIBUTING.md](../CONTRIBUTING.md) lists what each file does.
+
+## 2. One task through the loop (`loop.py`)
 
 You, a session or the planner writes a task file, `tasks/<name>.md`, with `title`, `allowed`
 (files the worker may change), `checks` (commands that must pass) and `tier`. Then:
@@ -52,7 +102,7 @@ Every model call is recorded with its role and its tokens in `logs/usage.jsonl`;
 
 Every step writes to `logs/`; the dashboard (`python dashboard.py`, http://127.0.0.1:8777) reads those files.
 
-## 2. One goal, several tasks
+## 3. One goal, several tasks
 
 One task is the normal answer. `plan.py` (or the session you talk to) splits a goal only when that pays:
 

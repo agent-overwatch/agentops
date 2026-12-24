@@ -111,8 +111,10 @@ The `review` tier reviews the diff against `--base` for bugs and security and pr
 line; read the file it names only when you need details (keeps an orchestrating session's context small).
 
 ## Usage and list prices
-Every model call is recorded in `logs/usage.jsonl` with its role (`coder`, `reviewer`, `final`, `investigation`,
-`learner`; planner sessions are read from their transcripts), its model and its input, output and cache tokens. The
+Every model call is recorded in `logs/usage.jsonl` with its role (`planner`, `coder`, `reviewer`, `final`, `unblock` for the
+diagnosis of a blocked task, `learner`, a task type such as `investigation`, or the name of a reviewer of your own), its model and its input, output and cache tokens. The
+sessions you talk to are read from their own transcripts and also count as `planner`, their
+sub-agents as `planner-helper`. The
 dashboard's Usage panel and `python usage.py --days 7 [--by role|model|session|task|plan]` show what each used, what was
 actually paid and the list-price estimate. The dashboard shows the same per session, agent, task and plan; a task's
 total covers its coding, reviews and final verdict, and a plan's also the planning. Prices are USD per 1M tokens: Claude models in `prices.json`
@@ -136,6 +138,9 @@ status: todo                             # hands it to the watcher
 ---
 Instructions, interfaces, acceptance tests...
 ```
+Also optional: `base` (a branch to start from), `work_item` (an Azure DevOps number), `pull_request: no` (never open one by
+itself), and `skills`, `knowledge` and `knowledge_bases` ([what they add](docs/configuration.md#skills-knowledge-and-tools)).
+
 `type: join` merges the branches of the tasks in `after` and tests the result; a worker settles conflicts, except where one
 side deleted a file: that is left to you. Its `allowed` must cover the files of all of them.
 
@@ -144,7 +149,7 @@ side deleted a file: that is left to you. Its `allowed` must cover the files of 
 - [The dashboard](docs/dashboard.md): live view, answering blocked tasks, usage
 - [Configuration, safety and extras](docs/configuration.md): harnesses, models, reviewers of your own, skills, knowledge,
   MCP tools, settings per project, limits, pull requests
-- [How it works](docs/how-it-works.md): pictures of the loop and of a goal split into several tasks
+- [How it works](docs/how-it-works.md): pictures of the parts, of the loop and of a goal split into several tasks
 
 ## Licence
 

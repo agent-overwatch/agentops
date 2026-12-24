@@ -12,8 +12,7 @@ Run these from the repository folder. Stop and tell the user when a step needs t
 3. `python agentops.py connect all` hooks up Claude Code and OpenCode, whichever are installed. Ask the user before making OpenCode
    start with the agentops agent (`python setup_opencode.py --default`).
 4. `python agentops.py doctor` (add `--copilot` for Copilot only). Act on each line starting with ✗, and tell the user about each
-   line starting with !; install missing
-   tools only with the user's agreement.
+   line starting with !. Install missing tools only with the user's agreement.
 5. Prove the sign-in with one real request, such as `opencode run -m github-copilot/gpt-6-luna "Reply OK"`. A "not licensed"
    error means the signed-in GitHub account has no Copilot seat.
 6. `python -m pip install pytest` and `python -m pytest -q tests` should pass.
@@ -40,7 +39,10 @@ docs/configuration.md, "MCP tools for investigation", shows the settings format.
 
 ## Working on this code
 
-`README.md` explains the parts. Tests: `python -m pytest -q tests`. Keep changes small and add a test for new logic.
+`docs/how-it-works.md` shows how the parts connect, and `CONTRIBUTING.md` lists what each file does. Before a pull request,
+`python -m pip install ruff`, then `python -m ruff check --select F .` and `python -m pytest -q tests`: GitHub runs both, on
+Python 3.11 and 3.13, without Claude Code, OpenCode or Codex installed. Keep changes small, add a test for new logic, and
+update the document that describes what you changed.
 
 ## Handing off tasks, including voice requests
 

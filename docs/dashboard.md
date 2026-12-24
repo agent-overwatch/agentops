@@ -5,7 +5,7 @@ python dashboard.py
 ```
 Then open http://127.0.0.1:8777: one pipeline line per session (Plan, Code, Review, Checks, PR) with its ID and tags; click a session for its full view with model handovers, tool
 calls as they happen, and cost. A Windows notification appears when a session asks you a question. Claude Code sessions and their subagents from the last 24 hours (read from
-`~/.claude/projects`) appear too, with output tokens in place of dollars. Each session lists links to the pull requests Claude Code recorded for it, and to the last GitHub issue it named or opened with `gh issue`.
+`~/.claude/projects`) appear too, with their tokens and list price. Each session lists links to the pull requests Claude Code recorded for it, and to the last GitHub issue it named or opened with `gh issue`.
 
 When a session runs workers in several folders at the same time, a git-style branch per folder drops from Code and merges back up into Review: green when passed, slowly
 breathing yellow while it is still being coded, reviewed or fixed, with what it does (its task title), list price and fix rounds beside it (`+` after the price: a model in it has no price; hover for the tokens).
@@ -26,7 +26,8 @@ folder (asks first; one answer per report). A new block shows up again, with a d
 AgentOps tasks only, not a Claude Code session you have open.
 
 **Tokens and cost.** Every session, agent box and task shows its tokens and list price, and the Tasks panel starts with a total per plan: planning, every
-task and the final step, over the last 30 days. List price is what the API would charge for those tokens, not a bill. The Usage panel totals calls, tokens and money per role and model for today, 7 and 30 days; the daily warning is $2.50 (`AGENTOPS_DAILY_BUDGET` changes it).
+task and the final step, over the last 30 days. List price is what the API would charge for those tokens, not a bill. The Usage panel totals calls, tokens and money per role and model for today, 7 and 30 days; the daily OpenRouter warning is $2.50
+(`limits.openrouter_daily_usd` in the settings changes it, and `AGENTOPS_DAILY_BUDGET` wins over that).
 
 To start it now and at every sign-in: `.\autostart.ps1` (undo with `.\autostart.ps1 -Remove`, which leaves the
 running copy until you sign out). Tests: `python -m pytest -q tests`.

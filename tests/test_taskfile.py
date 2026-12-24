@@ -44,7 +44,7 @@ def test_missing_fields_default_to_empty(tmp_path):
 def test_set_status_changes_only_the_named_lines(tmp_path):
     path = write(tmp_path, "t.md", FIELDS)
     taskfile.set_status(str(path), "running", pid=456, reason=None)
-    text = path.read_text(encoding="utf-8", newline="")
+    text = path.read_bytes().decode("utf-8")
     assert "status: running\n" in text and "pid: 456\n" in text
     assert "reason: why" not in text
     assert "title: Demo\n" in text and "allowed: a.py\n" in text and "from: s1\n" in text
