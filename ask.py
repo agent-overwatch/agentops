@@ -20,6 +20,7 @@ import time
 import config
 import extras
 import loop
+from taskfile import session_id
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIMIT = 200_000_000          # bytes of a project that get copied
@@ -112,7 +113,7 @@ def run_one(folder, models, prompt, title, log_path, mcp=None, allowed=()):
     for model in models:
         started = time.time()
         meta = {"type": "agentops_start", "model": model, "at": dt.datetime.now().isoformat(), "title": title,
-                "worktree": folder, "pid": os.getpid(), "session": os.environ.get("AGENTOPS_SESSION_ID"), "answer": True}
+                "worktree": folder, "pid": os.getpid(), "session": session_id(), "answer": True}
         with open(log_path, "a", encoding="utf-8") as log:
             log.write(json.dumps(meta) + "\n")
         status = "error"

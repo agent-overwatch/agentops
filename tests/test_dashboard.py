@@ -154,7 +154,7 @@ def test_actions_need_the_page_token(monkeypatch):
         host = f"127.0.0.1:{server.server_port}"
         assert post({}) == 403 and post({"X-Token": "guess"}) == 403
         assert post({"X-Token": dashboard.TOKEN, "Host": "evil.test"}) == 403 and called == []
-        assert post({"X-Token": dashboard.TOKEN, "Host": host}) == 200 and called == [("stop", "x")]
+        assert post({"X-Token": dashboard.TOKEN, "Host": host}) == 200 and called == [("stop", "x", None)]
     finally:
         server.shutdown()
 
@@ -176,11 +176,13 @@ def test_state_links_worker_to_its_session(tmp_path, monkeypatch):
     data = dashboard.state()
     tasks = data["tasks"]
     assert tasks[0]["cost"] == 0.25 and tasks[0]["tokens"] == 20 and data["claude"]["claude-x"]["out"] == 20
-    assert [t["id"] for t in tasks] == ["s1", ""]
+    assert [t["id"] for t in tasks] == ["s1", "standalone-workers"]
     assert sorted((a["title"], a["role"]) for a in tasks[0]["agents"]) == [("Bug review", "Reviews"),
                                                                         ("in-s1", "Coding"), ("paid", "Coding")]
     assert [t["handovers"] for t in tasks] == [[], []]
     assert [a["returned"] for a in tasks[0]["agents"] if a["title"] == "Bug review"] == ["found 2"]
+    assert sorted(l["name"] for l in tasks[0]["lanes"]) == ["in-s1", "p"]
+    assert tasks[1]["lanes"] == []
 
 
 def test_session_lists_its_pull_requests(tmp_path, monkeypatch):
@@ -292,3 +294,154 @@ def test_pipeline_stage_of_a_session():
     assert at(task(agents=[agent("Coding", "checks")])) == {"stage": 3, "kind": "checks"}
     assert at(task(agents=[agent("Coding", "checks failed")])) == {"stage": 3, "kind": "failed"}
     assert at(task(prs=[{}], coded=True)) == {"stage": 4, "kind": "pr"}
+
+
+def test_taskfiles_lists_only_files_with_a_status_and_drops_foreign_results(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    monkeypatch.setattr(claude_code, "CLAUDE", str(tmp_path / "claude"))
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    folder = repo / "tasks" / "agentops"
+    folder.mkdir(parents=True)
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    inside = logs / "loop-a.md"
+    inside.write_text("x", encoding="utf-8")
+    outside = tmp_path / "outside.md"
+    outside.write_text("x", encoding="utf-8")
+    (folder / "a.md").write_text("---\ntitle: A\nstatus: todo\nfrom: s1\n---\nbody\n", encoding="utf-8")
+    (folder / "b.md").write_text("---\ntitle: B\n---\nbody\n", encoding="utf-8")
+    (folder / "c.md").write_text(f"---\ntitle: C\nstatus: blocked\nreason: boom\nresult: {outside}\n---\nbody\n",
+                                 encoding="utf-8")
+    (folder / "d.md").write_text(f"---\ntitle: D\nstatus: done\nresult: {inside}\n---\nbody\n", encoding="utf-8")
+    monkeypatch.setattr(dashboard.config, "load", lambda: {"repos": {"r": str(repo)}})
+    files = {t["name"]: t for t in dashboard.state(24)["taskfiles"]}
+    assert list(files) == ["agentops/a", "agentops/c", "agentops/d"]
+    assert files["agentops/a"]["from"] == "s1"
+    assert files["agentops/c"]["reason"] == "boom" and files["agentops/c"]["result"] == ""
+    assert files["agentops/d"]["result"] == str(inside)
+
+
+def test_parallel_workers_become_lanes():
+    def agent(role, state, start, seconds, worktree, task="", model="m", cost=0.0, revision=False):
+        return {"role": role, "state": state, "start": start, "seconds": seconds, "worktree": worktree,
+                "task": task, "model": model, "cost": cost, "revision": revision}
+
+    lanes = dashboard.lanes
+    assert lanes([agent("Coding", "passed", 0, 10, "wt05", "05-floor-defenses"),
+                  agent("Reviews", "done", 20, 10, "wt05", "review")]) == []
+    assert lanes([agent("Coding", "passed", 0, 10, "wt05", "05-floor-defenses"),
+                  agent("Coding", "passed", 1000, 10, "wt06", "06-start-menu")]) == []
+    late = lanes([agent("Coding", "passed", 0, 10, "wt05"), agent("Coding", "coding", 130, 10, "wt04")])
+    assert [l["name"] for l in late] == ["wt05", "wt04"]      # started 2 minutes after: still the same batch
+    agents = [
+        agent("Coding", "passed", 0, 100, "wt05", "05-floor-defenses", model="m5", cost=0.02),
+        agent("Reviews", "done", 110, 90, "wt05", "review", model="r5", cost=0.03),
+        agent("Coding", "passed", 0, 90, "wt06", "06-start-menu", model="m6", cost=0.01),
+        agent("Reviews", "reviewing", 95, 205, "wt06", "review", model="r6"),
+        agent("Coding", "checks failed", 50, 30, "wt07", "07-windows-export", model="m7"),
+        agent("Coding", "passed", -1000, 100, "wt02", "02-old", model="m2"),
+    ]
+    got = lanes(agents)
+    assert [(l["name"], l["state"], l["stage"], l["kind"]) for l in got] == [
+        ("05-floor-defenses", "reviewed", 2, "idle"),
+        ("06-start-menu", "reviewing", 2, "reviewing"),
+        ("07-windows-export", "checks failed", 3, "failed"),
+    ]
+    assert got[0]["cost"] == 0.05
+
+    revised = [
+        agent("Coding", "passed", 0, 10, "wt05", "05-floor-defenses"),
+        agent("Reviews", "done", 15, 10, "wt05", "review"),
+        agent("Coding", "checks", 30, 10, "wt05", "05-floor-defenses", revision=True),
+        agent("Coding", "passed", 40, 10, "wt06", "06-start-menu"),
+    ]
+    got = lanes(revised)
+    assert len(got) == 2 and got[0]["rounds"] == 1 and got[1]["rounds"] == 0
+    assert (got[0]["state"], got[0]["stage"], got[0]["kind"]) == ("checks", 3, "checks")
+
+    subagent = {"role": "Reviews", "state": "reviewing", "start": 0, "model": "m"}
+    got = lanes([subagent, agent("Coding", "passed", 0, 10, "wt05"), agent("Coding", "passed", 0, 10, "wt06")])
+    assert [l["name"] for l in got] == ["wt05", "wt06"]
+
+
+def test_branch_summary_is_plain_words():
+    gist = dashboard.gist
+    title = "Garden Planner 08 - watering progress bar, hide the empty event log"
+    assert gist(title) == "watering progress bar, hide the empty event log"
+    assert gist("Dashboard - parallel lanes") == "Dashboard - parallel lanes"
+    report = "Done. Both checks pass (72 passed).\n\n## What changed\n\n**`scripts/plant_unit.gd`**\n- Plants now sway."
+    assert gist(title, report) == "Plants now sway."
+    assert gist(title, "Done.\n\n**Summary**\n") == "watering progress bar, hide the empty event log"
+    assert gist(title, "- BuildGrid.BUILDINGS: added flags\n- move_to reports arrival") == gist(title)    # code-speak
+    coder = {"role": "Coding", "state": "coding", "start": 0, "seconds": 10, "worktree": "wt1", "task": "01",
+             "model": "m", "cost": 0.0, "revision": False, "summary": "walls"}
+    assert [l["summary"] for l in dashboard.lanes([coder, dict(coder, worktree="wt2", summary="")])] == ["walls", ""]
+
+
+def blocked_report(tmp_path, name="loop-demo-20261216-120000", status="blocked", **paths):
+    wt, repo, task = (paths.get(k, tmp_path / k) for k in ("wt", "repo", "task.md"))
+    for folder in (wt, repo):
+        os.makedirs(folder, exist_ok=True)
+    if not os.path.exists(task):
+        open(task, "w", encoding="utf-8").write("---\ntitle: Demo page\nallowed: *\nchecks:\ntier: cheap\n---\nDo it.\n")
+    os.makedirs(tmp_path / "logs", exist_ok=True)
+    (tmp_path / "logs" / f"{name}.md").write_text(
+        f"# loop: demo\n\n- status: **{status}**\n- message: verdict: VERDICT: FAIL\nThe page works.\n"
+        f"QUESTION: sidebar or tabs?\n- branch: `factory/demo`\n- worktree: `{wt}`\n- repo: `{repo}`\n"
+        f"- task: `{task}`\n\n## Review findings\n\nNO FINDINGS\n\n## Verdict\n\nVERDICT: FAIL\n"
+        f"QUESTION: sidebar or tabs?\n", encoding="utf-8")
+    return name
+
+
+def test_blocked_tasks_wait_for_an_answer(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    old = blocked_report(tmp_path, "loop-demo-20261216-110000")
+    new = blocked_report(tmp_path)
+    blocked_report(tmp_path, "loop-done-20261216-120000", status="ready")
+    blocked_report(tmp_path, "loop-gone-20261216-120000", wt=tmp_path / "missing")
+    os.rmdir(tmp_path / "missing")
+    items = dashboard.blocked_tasks()
+    assert [b["id"] for b in items] == [new] and old != new
+    assert items[0]["title"] == "Demo page" and items[0]["questions"] == ["sidebar or tabs?"]
+    assert "The page works." in items[0]["message"] and "- branch" not in items[0]["message"]
+
+
+def test_answer_resumes_the_loop_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    rid = blocked_report(tmp_path)
+    started = []
+    monkeypatch.setattr(dashboard.subprocess, "Popen", lambda cmd, **kw: started.append(cmd))
+    assert dashboard.act("answer", rid, "  ")[0] is False
+    assert dashboard.act("answer", rid, "x" * 8001)[0] is False
+    assert dashboard.act("answer", "../" + rid, "tabs")[0] is False and started == []
+    assert dashboard.act("answer", rid, "Tabs, please.") == (True, "continuing with your answer")
+    notes = tmp_path / "logs" / f"answer-{rid}.md"
+    assert started[0][1:] == [os.path.join(str(tmp_path), "loop.py"), "--repo", str(tmp_path / "repo"),
+                              "--task", str(tmp_path / "task.md"), "--resume", "--notes", str(notes)]
+    text = notes.read_text(encoding="utf-8")
+    assert "sidebar or tabs?" in text and "Tabs, please." in text
+    assert dashboard.blocked_tasks() == []
+    assert dashboard.act("answer", rid, "again")[0] is False and len(started) == 1
+
+
+def test_answer_refuses_while_a_worker_runs_there(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    rid = blocked_report(tmp_path)
+    write(str(tmp_path / "logs" / "live.jsonl"), start_event(tmp_path / "wt"))
+    monkeypatch.setattr(dashboard.subprocess, "Popen", lambda cmd, **kw: 1 / 0)
+    assert dashboard.act("answer", rid, "tabs") == (False, "a worker is already running in that folder")
+
+
+def test_answer_to_a_tracked_task_goes_to_the_watcher(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    task = tmp_path / "task.md"
+    task.write_text("---\ntitle: Demo page\nallowed: *\nchecks:\ntier: cheap\nstatus: blocked\nreason: verdict\n---\nDo it.\n",
+                    encoding="utf-8")
+    rid = blocked_report(tmp_path)
+    monkeypatch.setattr(dashboard.subprocess, "Popen", lambda cmd, **kw: 1 / 0)
+    ok, message = dashboard.act("answer", rid, "Tabs.")
+    assert ok and message.startswith("queued")
+    head = dashboard.load_task(str(task))
+    assert head["status"] == "todo" and head["reason"] == ""
+    assert head["resume"] == os.path.join(str(tmp_path), "logs", f"answer-{rid}.md")

@@ -27,7 +27,7 @@ import time
 import config
 import extras
 import gate
-from taskfile import load_task
+from taskfile import load_task, session_id
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODELS = config.load()
@@ -151,6 +151,10 @@ def run_model(model, worktree, prompt, log_path, timeout, stall, meta):
     return status, stats
 
 
+def quiet_line(status, gate_ok, cost, result_path):
+    return f"{status} gate={'PASS' if gate_ok else 'FAIL'} cost=${cost:.4f} result={result_path}"
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):      # worker summaries contain arrows etc.; Windows defaults to cp1252
         if hasattr(stream, "reconfigure"):
@@ -163,7 +167,9 @@ def main():
     ap.add_argument("--timeout", type=int, default=2400)
     ap.add_argument("--stall", type=int, default=300, help="seconds without any event before trying the next model")
     ap.add_argument("--no-ponytail", action="store_true", help="leave the ponytail rules out (benchmarks)")
+    ap.add_argument("--quiet", action="store_true", help="print one line at the end; the result file has the details")
     a = ap.parse_args()
+    say = (lambda *args, **kwargs: None) if a.quiet else print
     task = load_task(a.task)
     worktree = os.path.abspath(a.worktree)
     tier = a.tier or task["tier"]
@@ -199,44 +205,48 @@ def main():
     prompt += "\n\nStart working now: use your tools to edit files and run the checks. Do not just acknowledge."
     total = 0.0
     final = None
+    status = "failed"
     runs = []
     started = time.time()
     for model in MODELS["tiers"][tier]:
-        print(f"worker: {model} ...", flush=True)
+        say(f"worker: {model} ...", flush=True)
         status, st = run_model(model, worktree, prompt, log_path, a.timeout, a.stall,
                                {"title": task["title"], "worktree": worktree, "revision": bool(a.notes),
                                 # what dashboard.py needs to stop or re-run this run
                                 "pid": os.getpid(), "task": os.path.abspath(a.task), "tier": tier,
                                 "notes": a.notes and os.path.abspath(a.notes), "ponytail": not a.no_ponytail,
-                                "session": os.environ.get("AGENTOPS_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID"),
+                                "session": session_id(),
                                 "given": extras.given(extra) + ["lessons"] * os.path.isfile(extras.lessons_path(worktree)),
                                 "skills": extra["skills"] + ([] if a.no_ponytail else ["ponytail"])})
         total += st["cost"]
-        print(f"worker: {model} -> {status} in {st['seconds']}s, {st['steps']} steps, {st['tools']} tool calls, "
-              f"{st['input']:,} in / {st['output']:,} out tokens, ${st['cost']:.4f}", flush=True)
+        say(f"worker: {model} -> {status} in {st['seconds']}s, {st['steps']} steps, {st['tools']} tool calls, "
+            f"{st['input']:,} in / {st['output']:,} out tokens, ${st['cost']:.4f}", flush=True)
         runs.append(f"{model}: {status}, {st['seconds']}s, {st['tools']} tool calls, ${st['cost']:.4f}")
         for e in st["errors"][:3]:
-            print(f"   provider: {e}")
+            say(f"   provider: {e}")
         if status == "done":
             final = st
             break
-    print(f"worker: total cost ${total:.4f}; log {log_path}")
+    say(f"worker: total cost ${total:.4f}; log {log_path}")
     if final and final["text"]:
-        print("---- worker summary ----\n" + final["text"].strip()[:3000] + "\n------------------------")
+        say("---- worker summary ----\n" + final["text"].strip()[:3000] + "\n------------------------")
     report = gate.run(worktree, task)
     with open(log_path, "a", encoding="utf-8") as log:
         log.write(json.dumps({"type": "agentops_gate", "ok": bool(final) and report["ok"]}) + "\n")
-    print(f"GATE {'PASS' if report['ok'] else 'FAIL'}: {len(report['files'])} files changed")
+    say(f"GATE {'PASS' if report['ok'] else 'FAIL'}: {len(report['files'])} files changed")
     for f in report["files"]:
-        print(f"   {f}")
+        say(f"   {f}")
     for s in report["scope"] + [f"SECRET? {x}" for x in report["secrets"]]:
-        print(f"   ! {s}")
+        say(f"   ! {s}")
     for c in report["checks"]:
-        print(f"   {'ok  ' if c['ok'] else 'FAIL'} {c['cmd']}")
+        say(f"   {'ok  ' if c['ok'] else 'FAIL'} {c['cmd']}")
         if not c["ok"]:
-            print("        " + "\n        ".join(c["tail"][-15:]))
+            say("        " + "\n        ".join(c["tail"][-15:]))
     result_path = write_result(log_path, a, task, final, report, runs, total, time.time() - started)
-    print(f"result: {result_path}")
+    if a.quiet:
+        print(quiet_line(status, report["ok"], total, result_path))
+    else:
+        print(f"result: {result_path}")
     sys.exit(0 if (final and report["ok"]) else 1)
 
 

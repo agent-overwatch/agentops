@@ -9,12 +9,20 @@
     skills: house-style
     knowledge_bases: billing
     tier: free
+    status: todo
+    after: task-pickup
+    from: session id
     ---
     (the instructions for the worker, in markdown)
 
 `allowed` / `forbidden`: comma-separated globs relative to the worktree. `checks`: commands separated by " | ". `finish` (optional): commands
 run before the checks and the commit, for things like a version bump.
+`status` (`todo`, `running`, `done`, `blocked`, `cancelled`) is what the watcher picks up; the watcher writes
+`result`, `reason` and `pid`. A file with no `status` is never picked up. `resume: <notes file>` (written by the
+dashboard's answer box) makes the watcher go on in the task's existing worktree with those notes.
 """
+import os
+import tempfile
 
 
 def load_task(path):
@@ -38,6 +46,65 @@ def load_task(path):
         "skills": split(head.get("skills", "")),
         "knowledge": split(head.get("knowledge", "")),
         "knowledge_bases": split(head.get("knowledge_bases", "")),
+        "status": head.get("status", ""),
+        "base": head.get("base", ""),
+        "after": split(head.get("after", "")),
+        "from": head.get("from", ""),
+        "result": head.get("result", ""),
+        "reason": head.get("reason", ""),
+        "pid": head.get("pid", ""),
+        "resume": head.get("resume", ""),
         "body": body.strip(),
         "path": path,
     }
+
+
+def _one_line(value):
+    return str(value).replace("\r\n", " ").replace("\r", " ").replace("\n", " ")[:300]
+
+
+def set_status(path, status, **fields):
+    """Rewrite only the header: status and the given fields; a field given as None is removed.
+    The body and every other header line stay byte for byte. The file is replaced atomically."""
+    with open(path, encoding="utf-8", newline="") as f:
+        text = f.read()
+    values = {k: None if v is None else _one_line(v) for k, v in {"status": status, **fields}.items()}
+    lines = text.splitlines(keepends=True)
+    end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None) \
+        if lines and lines[0].strip() == "---" else None
+    if end is None:                          # no header yet: put one on top and keep the text as the body
+        new_text = "---\n" + "".join(f"{k}: {v}\n" for k, v in values.items() if v is not None) + "---\n" + text
+    else:
+        out, used = [], set()
+        for line in lines[1:end]:
+            stripped = line.rstrip("\r\n")
+            key = stripped.split(":", 1)[0].strip() if ":" in stripped else None
+            if key in values:
+                used.add(key)
+                if values[key] is not None:
+                    ending = line[len(stripped):] or "\n"
+                    out.append(f"{key}: {values[key]}{ending}")
+            else:
+                out.append(line)
+        out += [f"{k}: {v}\n" for k, v in values.items() if k not in used and v is not None]
+        new_text = lines[0] + "".join(out) + lines[end] + "".join(lines[end + 1:])
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=".task-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(new_text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def session_id():
+    """The session that asked for this run, from whichever harness set it."""
+    for name in ("AGENTOPS_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "OPENCODE_SESSION_ID"):
+        value = os.environ.get(name)
+        if value:
+            return value
+    return None

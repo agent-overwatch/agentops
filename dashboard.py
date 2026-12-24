@@ -19,6 +19,7 @@ import mcp_tools
 from adapters import claude_code, opencode
 from adapters.claude_code import TAILS, your_move
 from adapters.common import LOG_LINES, describe, folder, readable
+from taskfile import load_task, set_status
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = 8777
@@ -26,6 +27,7 @@ BUDGET = float(os.environ.get("AGENTOPS_DAILY_BUDGET") or config.load()["budget"
 CACHE = {}   # log path -> ((mtime, size), run)
 TOKEN = secrets.token_urlsafe(24)   # only the page this server sends out can stop or start workers
 LIVE_STAGES = ("coding", "answering", "reviewing", "checks", "handing over")
+SLACK = 300   # a worker started this soon after a parallel batch ends is drawn with it
 LOCK = threading.Lock()   # the page and the notifier both read, and tail() keeps a position per file
 # title and text arrive as environment variables, so nothing from a transcript is ever part of the script
 TOAST = """Add-Type -AssemblyName System.Windows.Forms,System.Drawing
@@ -89,6 +91,8 @@ def parse(path, keep=8):
 
 def is_review(run):
     """An answering run's title holds the user's own words, so only the reviewer's fixed prefix counts there."""
+    if run.get("tier") and not run.get("answer"):
+        return run["tier"] == "review"
     title = run["title"].lower()
     return title.startswith("review of ") if run.get("answer") else "review" in title
 
@@ -105,6 +109,40 @@ def stage(run, idle):
     if review or run.get("answer") or run["gate"] is None:
         return "checks" if not (review or run.get("answer")) and idle < 20 else "done"
     return "passed" if run["gate"] else "checks failed"
+
+
+def blocked_tasks(hours=72):
+    """Tasks loop.py stopped and that wait for the user: the newest report of each task, when it is blocked, its
+    worktree, repository and task file are still there, and nobody answered it here yet."""
+    newest = {}
+    for path in glob.glob(os.path.join(HERE, "logs", "loop-*.md")):
+        if time.time() - os.path.getmtime(path) > hours * 3600:
+            continue
+        rid = os.path.basename(path)[:-len(".md")]
+        name = re.sub(r"-\d{8}-\d{6}$", "", rid)
+        newest[name] = max(newest.get(name, ""), rid)        # the time stamp sorts as text
+    out = []
+    for rid in newest.values():
+        if os.path.exists(os.path.join(HERE, "logs", f"answer-{rid}.md")):
+            continue
+        path = os.path.join(HERE, "logs", rid + ".md")
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        fields = dict(re.findall(r"^- (status|worktree|repo|task): `?\**(.*?)\**`?$", text, re.M))
+        message = re.search(r"^- message: (.*?)\n- branch: ", text, re.S | re.M)
+        if (fields.get("status") != "blocked" or not message or not os.path.isdir(fields.get("worktree", ""))
+                or not os.path.isdir(fields.get("repo", "")) or not os.path.isfile(fields.get("task", ""))):
+            continue
+        try:
+            title = load_task(fields["task"])["title"]
+        except Exception:                   # noqa: BLE001 - a broken task file still shows, by its file name
+            title = os.path.basename(fields["task"])
+        questions = re.findall(r"^[\s>*-]*QUESTION:\**\s*(.+)$", text, re.M)
+        out.append({"id": rid, "title": title, "message": message.group(1).strip()[:6000],
+                    "questions": list(dict.fromkeys(q.strip() for q in questions))[:10],
+                    "repo": fields["repo"], "task": fields["task"], "worktree": fields["worktree"],
+                    "when": os.path.getmtime(path)})
+    return sorted(out, key=lambda b: b["when"], reverse=True)
 
 
 def action_summary(say):
@@ -138,6 +176,77 @@ def pipeline(task):
     if coders and coders[-1]["state"] == "passed":
         return at(3, "idle")
     return at(1 if task["coded"] or coders else None, "idle")
+
+
+def gist(title, report=""):
+    """What a worker does, in plain words: its task title without the "Project 05 -" prefix, or once it has
+    reported, the first line of its summary that says more than "Done" or "checks pass" and names no code."""
+    title = re.sub(r"^[^-–:]*?\d+\s*[-–:]\s*", "", title, count=1)
+    for line in report.splitlines():
+        text = re.sub(r"[*#>]", "", re.sub(r"^\s*(?:[-•]|\d+\.)\s*", "", line)).strip().rstrip(":")
+        if (" " not in text or len(text) < 15 or re.search(r"`|=|\w[_.]\w", text)
+                or re.match(r"(done|summary|all\b.*\bchecks?|both checks|here is|what changed|changes)\b", text, re.I)):
+            continue
+        return text
+    return title
+
+
+def lanes(agents, grouped=False):
+    """One lane per folder when a session's latest worker runs overlap (give or take SLACK seconds);
+    [] for a single track."""
+    def detail(agent):
+        role, state = agent["role"], agent["state"]
+        if role == "Reviews":
+            return 2, ("reviewing", "reviewing") if state == "reviewing" else ("idle", "reviewed")
+        if state in ("coding", "handing over"):
+            return 1, ("coding", state)
+        if state == "checks":
+            return 3, ("checks", "checks")
+        if state == "passed":
+            return 3, ("idle", "passed")
+        if state == "checks failed":
+            return 3, ("failed", "checks failed")
+        if state in ("failed", "stopped"):
+            return 1, ("failed", state)
+        return 1, ("idle", state)
+
+    groups = {}
+    for a in agents:
+        if a["role"] in ("Coding", "Reviews") and "worktree" in a:
+            groups.setdefault(a["worktree"], []).append(a)
+    windows = []
+    for worktree, group in groups.items():
+        starts = [a["start"] for a in group]
+        windows.append((min(starts), max(a["start"] + a["seconds"] for a in group), worktree, group))
+    windows.sort(key=lambda w: w[0])
+    clusters = []
+    for window in windows:
+        if clusters and window[0] <= max(w[1] for w in clusters[-1]) + SLACK:
+            clusters[-1].append(window)
+        else:
+            clusters.append([window])
+    if grouped and windows:
+        clusters = [windows]
+    if not clusters or len(clusters[-1]) < 2:
+        return []
+    out = []
+    for _, _, worktree, group in clusters[-1]:
+        group.sort(key=lambda a: a["start"])
+        last = group[-1]
+        coders = [a for a in group if a["role"] == "Coding"]
+        last_coder = coders[-1] if coders else None
+        stage, (kind, state) = detail(last)
+        out.append({
+            "name": (last_coder.get("task") if last_coder else "") or re.split(r"[\\/]", worktree)[-1],
+            "model": (last_coder or last)["model"],
+            "summary": (last_coder or last).get("summary") or "",
+            "title": gist((last_coder or last).get("title") or ""),
+            "state": state, "stage": stage, "kind": kind,
+            "cost": round(sum(a["cost"] for a in group), 4),
+            "rounds": sum(bool(a.get("revision")) for a in coders),
+            "live": any(a["state"] in ("working", *LIVE_STAGES) for a in group),
+        })
+    return out
 
 
 def read_notes(path):
@@ -206,6 +315,36 @@ def agent_log(agent_id):
                      if os.path.basename(path) == agent_id + ".jsonl"), [])
 
 
+def _inside_logs(path):
+    try:
+        root = os.path.abspath(os.path.join(HERE, "logs"))
+        return bool(path) and os.path.commonpath([os.path.abspath(path), root]) == root
+    except ValueError:          # another drive
+        return False
+
+
+def taskfiles(repos):
+    """Every task file the watcher scans that has a status."""
+    out = []
+    for repo, path in (repos or {}).items():
+        if not os.path.isdir(path) or hosts.git(path, "rev-parse", "--is-inside-work-tree").strip() != "true":
+            continue                        # the watcher skips a path that is not a git repository
+        root = os.path.join(path, "tasks")
+        for file in sorted(glob.glob(os.path.join(root, "**", "*.md"), recursive=True)):
+            try:
+                task = load_task(file)
+                when = os.path.getmtime(file)
+            except (OSError, UnicodeDecodeError, ValueError):    # a file that cannot be read is skipped
+                continue
+            if not task["status"]:
+                continue
+            out.append({"repo": repo, "name": os.path.relpath(file, root)[:-3].replace("\\", "/"),
+                        "title": task["title"], "status": task["status"], "from": task["from"],
+                        "reason": task["reason"], "result": task["result"] if _inside_logs(task["result"]) else "",
+                        "mtime": when})         # the page groups "done today" by it
+    return out
+
+
 def state(hours=24):
     with LOCK:
         return read_state(hours)
@@ -222,6 +361,15 @@ def read_state(hours):
         if CACHE.get(path, (None,))[0] != key:
             CACHE[path] = (key, parse(path))
         runs.append((st, CACHE[path][1]))
+    batches = {}
+    for manifest in glob.glob(os.path.join(HERE, "logs", "*.pipeline.json")):
+        try:
+            with open(manifest, encoding="utf-8") as stream:
+                batch = json.load(stream)
+            for rid in batch["runs"]:
+                batches[rid] = (os.path.basename(manifest).split(".")[0], batch["title"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
     tasks = claude_code.sessions(hours, now)
     try:
         tasks.update(opencode.sessions(hours, now, {i for _, run in runs for i in run["opencode"]}))
@@ -251,17 +399,35 @@ def read_state(hours):
                 row = workers.setdefault(m["name"], {"cost": 0.0, "runs": 0})
                 row["cost"] += m["cost"]
                 row["runs"] += 1
-        task = tasks.get(run["session"]) or tasks.setdefault("", {
-            "title": "Workers with no Claude session recorded", "model": None, "agents": [], "state": "waiting",
-            "events": [], "last": 0, "skills": [], "prs": [], "harness": "", "issue": None, "final_review": False, "project": "", "coded": False, "transcript": None, "cost": 0.0, "tokens": 0, "used": [], "runs": [], "edits": []})
+        batch = batches.get(run["id"])
+        key, title = batch or ("standalone-workers", "Workers with no Claude session recorded")
+        task = tasks.get(key) if batch else (tasks.get(run["session"]) or tasks.get(key))
+        if task is None:
+            # The group ID opens the pipeline. Individual run IDs still resolve logs.
+            task = tasks[key] = {
+                "title": title, "model": None, "agents": [],
+                "state": "working" if live else "done", "events": run["events"], "last": 0,
+                "skills": [], "prs": [], "harness": "Agent Ops", "issue": None,
+                "final_review": False, "project": title if batch else "", "grouped": bool(batch),
+                "coded": False, "transcript": None, "cost": 0.0, "tokens": 0,
+                "used": [], "runs": [], "edits": []}
+        if batch or key == "standalone-workers" and task is tasks.get(key):
+            if live:
+                task["state"] = "working"
+            task["events"] = [a["title"] + " - " + a["state"] for a in task["agents"]] + [run["title"] + " - " + what]
         task["runs"].append(run)
         task["cost"] += run["cost"]
         task["last"] = max(task["last"], st.st_mtime)
         seconds = run["seconds"] if run["seconds"] is not None else round((now if live else st.st_mtime) - run["start"])
+        task_file = run.get("task") or ""
         task["agents"].append({
             "role": "Reviews" if is_review(run) else "Helpers" if run.get("answer") else "Coding", "title": run["title"],
             "model": " \u2192 ".join(m["name"] for m in run["models"]), "state": what, "start": run["start"],
             "seconds": seconds, "tools": run["tools"], "usage": f"${run['cost']:.4f}",
+            "worktree": run["worktree"],
+            "task": os.path.basename(task_file)[:-3] if task_file.endswith(".md") else "",
+            "revision": bool(run["revision"]), "cost": run["cost"],
+            "summary": gist(run["title"], "" if live else run["report"]),
             "handed": "folder " + re.split(r"[\\/]", run["worktree"])[-1], "returned": run["said"] if not live else "",
             "events": run["events"], "skills": run["skills"], "given": run["given"], "opened": run["opened"], "id": run["id"], "report": readable(run["report"]),
             "can_stop": live and bool(run.get("pid")), "can_rerun": can_rerun(run, what)})
@@ -276,6 +442,20 @@ def read_state(hours):
                                        else (False, "Nothing"))
         task["action"] = action_summary(t["say"]) if task["urgent"] else None
         task["pipeline"] = pipeline(task)
+        task["lanes"] = lanes(task["agents"], task.get("grouped", False))
+    for key, task in tasks.items():
+        if not task.get("grouped") or not re.fullmatch(r"[a-zA-Z0-9_-]+", key):
+            continue
+        try:
+            with open(os.path.join(HERE, "logs", key + ".queue.json"), encoding="utf8") as stream:
+                queue = json.load(stream)
+            with open(os.path.join(HERE, "logs", key + ".pipeline.json"), encoding="utf8") as stream:
+                queue["features"] = json.load(stream).get("features", [])
+            task["queue"] = queue
+            if queue["stage"] not in ("Ready", "Blocked"):
+                task["state"] = "working"
+        except (OSError, ValueError, KeyError):
+            continue
     order = sorted(tasks.items(), key=lambda kv: (kv[0] != "", kv[1]["state"] == "working" or kv[1]["busy"] > 0, kv[1]["last"]),
                    reverse=True)
     try:
@@ -283,7 +463,7 @@ def read_state(hours):
     except Exception:                       # a settings file that cannot be read must not blank the board
         mcp = []
     return {"tasks": [dict(v, id=k) for k, v in order], "today": spent, "budget": BUDGET, "workers": workers,
-            "claude": claude, "mcp": mcp}
+            "claude": claude, "mcp": mcp, "blocked": blocked_tasks(), "taskfiles": taskfiles(config.load().get("repos"))}
 
 
 PAGE = r"""<!doctype html><meta charset="utf-8"><title>agentops</title><meta name="viewport" content="width=device-width">
@@ -321,7 +501,19 @@ button{margin:6px 6px 0 0;background:#2c333b;color:#e6e6e6;border:1px solid #4a5
 .past{margin-top:14px;overflow-x:auto}.past table{margin:6px 0 0}
 table{border-collapse:collapse;margin:0 16px 12px;font-size:13px}td,th{padding:3px 18px 3px 0;text-align:left}
 .near{color:#f2a623}.over{color:#ff6b6b;font-weight:700}
-</style><h1>agentops <span id="sum" class="dim"></span></h1><div id="costs"></div><div id="tools"></div><div id="board"></div><div id="tip" hidden></div>
+.branches{display:block;width:100%;overflow:visible;font:11px system-ui}
+.graph{position:relative}.graph svg{position:absolute;left:0;top:0}
+.blabel{position:absolute;font-size:11px;line-height:13px;white-space:nowrap;color:#b8c0c8}
+.blabel.name{left:calc(25% + 6px);width:calc(25% - 12px);overflow:hidden;text-overflow:ellipsis}
+.blabel.said{left:calc(50% + 10px);right:0;display:flex;gap:6px}
+.blabel.said span{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.blabel.said i{flex:none;font-style:normal;color:#6e7781}
+.answer{border:2px solid #f2a623;background:#2b2314}.answer textarea{width:100%;box-sizing:border-box;min-height:70px;
+margin-top:8px;background:#0f1216;color:#e6e6e6;border:1px solid #4a5560;border-radius:6px;font:13px system-ui}
+.answer ul{margin:6px 0;padding-left:20px}
+.breathe{animation:breathe 2s ease-in-out infinite}@keyframes breathe{50%{opacity:.3}}
+@media (prefers-reduced-motion:reduce){.breathe,.dot.now{animation:none!important}}
+</style><h1>agentops <span id="sum" class="dim"></span></h1><div id="costs"></div><div id="tasks"></div><div id="tools"></div><div id="board"></div><div id="tip" hidden></div>
 <script>
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const LIVE = ['working','coding','answering','reviewing','checks','handing over'];
@@ -329,6 +521,7 @@ const STAGES = ['Plan', 'Code', 'Review', 'Checks', 'PR'];
 const dur = s => s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm ' + s % 60 + 's' : Math.floor(s / 3600) + 'h';
 const open = new Map(), shown = new Map(), logs = {};   // shown: card key -> agent id
 let filter = null, showIdle = false, last = '';
+const drafts = {};   // answers being typed survive the redraws
 const skills = list => `<div class="small">skills: ${list === null ? 'not recorded' : list.length ?
   list.map(s => `<span class="skill">${esc(s)}</span>`).join('') : 'none loaded'}</div>`;
 const used = a => !(a.given || []).length ? '' : `<div class="small">given: ${a.given.map(esc).join(', ')}${
@@ -382,6 +575,22 @@ function showTools(d) {
     <span class="dim">${plural(list.length, 'server')}, ${plural(count, 'tool')}${list.some(s => s.error) ? ' - some not listed' : ''}${at ? ' - listed ' + esc(at) : ''}</span></summary>
     <table><tr><th>Server</th><th>Allowed</th><th>Tool</th></tr>${rows || '<tr><td colspan="3" class="dim">No MCP servers registered.</td></tr>'}</table></details>`;
 }
+function tasklist(d) {
+  const groups = {running: [], todo: [], blocked: [], done: []};
+  const today = new Date().toDateString();
+  for (const t of d.taskfiles) {
+    if (t.status === 'done') { if (new Date(t.mtime * 1000).toDateString() === today) groups.done.push(t); }
+    else if (groups[t.status]) groups[t.status].push(t);
+  }
+  const body = ['running', 'todo', 'blocked', 'done'].filter(s => groups[s].length).map(s =>
+    `<div class="col"><h3>${s[0].toUpperCase() + s.slice(1)} (${groups[s].length})</h3>` +
+    groups[s].map(t => `<div class="box"><b>${esc(t.title)}</b> <span class="tag ${esc(t.status)}">${esc(t.status)}</span>
+      <div class="small">${esc(t.repo)}/${esc(t.name)}${t.from ? ' - from ' + esc(t.from) : ''}</div>
+      ${t.reason ? `<div class="small">${esc(t.reason)}</div>` : ''}
+      ${t.result ? `<div class="small">${esc(t.result)}</div>` : ''}</div>`).join('') + '</div>').join('');
+  return `<details data-id="tasks" ${open.get('tasks') ? 'open' : ''}><summary>Tasks (${d.taskfiles.length})</summary>
+    ${body ? `<div class="cols">${body}</div>` : '<div class="small">No task files.</div>'}</details>`;
+}
 function past(t) {
   if (!t.handovers.length) return '<div class="small past">No handovers or escalations in this session.</div>';
   const rows = t.handovers.map(h => `<tr ${h.notes ? `class="noted" data-tip="${esc(h.notes)}"` : ''}><td class="dim">${new Date(h.when * 1000).toLocaleTimeString()}</td>
@@ -400,6 +609,7 @@ const chips = t => (t.id ? `<button class="chip" data-copy="${esc(t.id)}" title=
   tags(t).map(g => `<button class="chip" data-tag="${esc(g)}">${esc(g)}</button>`).join('');
 const ago = t => t ? dur(Math.max(0, Math.round(Date.now() / 1000 - t))) + ' ago' : '';
 function doing(t) {
+  if (t.queue) return t.queue.stage + ' · round ' + t.queue.round;
   if (t.urgent) return 'Needs you: ' + t.you.replace(/^Answer: /, '');
   const review = t.agents.filter(a => a.role === 'Reviews' && LIVE.includes(a.state)).at(-1);
   if (review) {
@@ -408,7 +618,40 @@ function doing(t) {
   }
   return busy(t) ? (t.events.at(-1) || 'Working') : t.you;
 }
+// passed is green; anything still being worked on or fixed breathes yellow
+const look = l => l.state === 'passed' ? ['#3fa55f', 'Passed', ''] : l.state === 'stopped' ? ['#8b949e', 'Stopped', ''] :
+  ['#f2a623', /fail/.test(l.state) ? 'Failed' : l.state[0].toUpperCase() + l.state.slice(1), 'breathe'];
+// parallel workers as a git graph under the main line: each drops from Code and merges back up into Review
+function branches(t) {
+  const CODE = '25%', REVIEW = '50%', y = k => 14 + k * 24;
+  const marks = ['#3fa55f', '#f2a623', '#8b949e'].map(c => `<marker id="up${c.slice(1)}" viewBox="0 0 10 10" refX="9"
+    refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 9L5 1L9 9" transform="rotate(90 5 5)" fill="none"
+    stroke="${c}" stroke-width="2"/></marker>`);
+  const lines = [], labels = [];
+  t.lanes.forEach((l, k) => {
+    const [color, word, cls] = look(l), top = k ? y(k - 1) : 0, at = y(k);
+    const more = `$${l.cost.toFixed(2)}` + (l.rounds ? ` \u00b7 ${l.rounds} fix${l.rounds > 1 ? 'es' : ''}` : '');
+    // the task title says what the agent does; a worker's own last line is often only about its last fix
+    const said = l.title || l.summary || l.name;
+    const short = said.length > 60 ? said.slice(0, 59) + '\u2026' : said;
+    const tip = esc(`${l.name}: ${said}${l.summary && l.summary !== said ? '\nlast report: ' + l.summary : ''}\n${l.state} \u00b7 $${l.cost.toFixed(4)}` +
+                    (l.rounds ? ` \u00b7 ${l.rounds} fix round${l.rounds > 1 ? 's' : ''}` : ''));
+    const seg = (x1, y1, x2, y2, end = '') =>
+      `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="2"${end}/>`;
+    lines.push(`<g class="${cls}">${seg(CODE, top, CODE, at)}${seg(CODE, at, REVIEW, at)}` +
+      `${seg(REVIEW, at, REVIEW, top + 2, ` marker-end="url(#up${color.slice(1)})"`)}</g>`);
+    labels.push(`<div class="blabel name" style="top:${at - 15}px" title="${tip}">${esc(l.name)}</div>` +
+      `<div class="blabel said" style="top:${at - 15}px" title="${tip}"><b style="color:${color}">${esc(word)}</b>` +
+      `<span>${esc(short)}</span><i>${esc(more)}</i></div>`);
+  });
+  const height = y(t.lanes.length - 1) + 6;
+  return `<div class="graph" style="height:${height}px"><svg class="branches" height="${height}"><defs>${marks.join('')}</defs>` +
+    `${lines.join('')}</svg>${labels.join('')}</div>`;
+}
 function track(t) {
+  return line(t) + (t.pipeline.stage !== null && t.lanes && t.lanes.length ? branches(t) : '');
+}
+function line(t) {
   const {stage, kind} = t.pipeline;
   if (stage === null) return `<div class="small">${busy(t) ? 'working' : 'no code work'}</div>`;
   return '<div class="track">' + STAGES.map((name, i) => (i ? `<span class="rail ${i <= stage ? 'done' : ''}"></span>` : '') +
@@ -417,11 +660,21 @@ function track(t) {
 const row = t => `<div class="card line ${t.urgent ? 'urgent' : ''}" data-task="${esc(t.id)}">
   <div style="min-width:0"><b>${esc(t.title)}</b> <span class="small">${ago(t.last)}</span><div>${chips(t)}</div>
   <div class="doing">${esc(doing(t))}</div></div><div>${track(t)}</div></div>`;
+function stuck(d) {
+  if (!d.blocked.length) return '';
+  return '<h2>Needs your answer</h2>' + d.blocked.map(b => `<div class="box answer"><b>${esc(b.title)}</b>
+    <span class="small">stopped ${ago(b.when)}</span>
+    ${b.questions.length ? '<ul>' + b.questions.map(q => `<li>${esc(q)}</li>`).join('') + '</ul>' : ''}
+    <details data-id="why-${esc(b.id)}" ${open.get('why-' + b.id) ?? !b.questions.length ? 'open' : ''}>
+      <summary class="small">Why it stopped</summary><div class="ask small">${esc(b.message)}</div></details>
+    <textarea data-draft="${esc(b.id)}" placeholder="Your answer: the worker gets it with the findings above">${esc(drafts[b.id] || '')}</textarea>
+    <button data-act="answer" data-id="${esc(b.id)}">Answer and continue</button></div>`).join('');
+}
 function list(d) {
   const match = d.tasks.filter(t => !filter || tags(t).includes(filter));
   const active = match.filter(t => t.urgent || busy(t)).sort((a, b) => b.urgent - a.urgent);
   const idle = match.filter(t => !t.urgent && !busy(t));
-  return (filter ? `<div class="small">Only ${esc(filter)} <button data-tag="">show all</button></div>` : '') +
+  return stuck(d) + (filter ? `<div class="small">Only ${esc(filter)} <button data-tag="">show all</button></div>` : '') +
     `<div class="line" style="padding:8px 14px 2px"><span class="small">Session</span><div class="names">${STAGES.map(n => `<span>${n}</span>`).join('')}</div></div>` +
     (active.map(row).join('') || '<div class="small">Nothing is running or waiting on you.</div>') +
     (idle.length ? `<button id="idle">${showIdle ? 'Hide' : 'Show'} ${idle.length} idle sessions</button>` : '') +
@@ -431,6 +684,11 @@ function full(t) {
   const reports = t.agents.filter(a => a.role === 'Reviews' && a.report);
   return `<button id="back">&larr; All sessions</button><h2>${esc(t.title)}</h2><div>${chips(t)}${links(t)}</div>
     <div class="box line" style="margin-top:10px"><div>${esc(doing(t))}</div><div><div class="names">${STAGES.map(n => `<span>${n}</span>`).join('')}</div>${track(t)}</div></div>
+    ${t.queue ? `<div class="box"><b>Queue · round ${esc(String(t.queue.round))}</b> &nbsp; ${esc(t.queue.stage)}
+      <div class="small">${esc(t.queue.detail)}</div>
+      <details data-id="queue-scope" open><summary>Game plan · scope for this run</summary><ul>${(t.queue.features || []).map(f=>`<li>${esc(f)}</li>`).join('')}</ul></details>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${t.queue.steps.map((s,i) =>
+      `<span class="chip" style="${s===t.queue.stage?'border:1px solid #62d9ae;color:#62d9ae':''}">${i+1}. ${esc(s)}</span>`).join('')}</div></div>` : ''}
     ${t.action ? `<div class="box" style="border:2px solid #f2a623"><b>What you need to do</b><div class="ask">${esc(t.action.text || t.you)}</div>${t.action.links.map(u => link(u, u)).join('<br>')}</div>` : ''}
     <div class="box"><b>Session log</b><div class="small">${esc(t.model || '')} - ${t.agents.length} agents - $${t.cost.toFixed(2)} - ${k(t.tokens)} tokens out</div>${skills(t.skills)}
       <pre data-log="session">${(logs[t.id] && logs[t.id].length ? logs[t.id] : t.events).map(esc).join('\n')}</pre></div>
@@ -443,8 +701,9 @@ function render(d) {
     if (p.scrollHeight - p.scrollTop - p.clientHeight > 4) scrolled[p.dataset.log] = p.scrollTop; });
   money(d);
   showTools(d);
-  const chosen = d.tasks.find(t => t.id && t.id === location.hash.slice(1));
-  sum.textContent = `${d.tasks.filter(busy).length} working, ${d.tasks.filter(t => t.urgent).length} need you - $${d.today.toFixed(3)} OpenRouter today`;
+  document.getElementById('tasks').innerHTML = tasklist(d);
+  const chosen = d.tasks.find(t => t.id && (t.id === location.hash.slice(1) || (t.grouped && t.agents.some(a => a.id === location.hash.slice(1)))));
+  sum.textContent = `${d.tasks.filter(busy).length} working, ${d.tasks.filter(t => t.urgent).length} need you${d.blocked.length ? `, ${d.blocked.length} blocked` : ''} - $${d.today.toFixed(3)} OpenRouter today`;
   board.innerHTML = chosen ? full(chosen) : list(d);
   const redraw = () => render(JSON.parse(last));
   document.querySelectorAll('details').forEach(el => el.ontoggle = () => open.set(el.dataset.id, el.open));
@@ -464,16 +723,22 @@ function render(d) {
     await fetchLog(id);
     redraw();
   });
+  document.querySelectorAll('textarea[data-draft]').forEach(el => el.oninput = () => drafts[el.dataset.draft] = el.value);
   document.querySelectorAll('button[data-act]').forEach(b => b.onclick = async ev => {
     ev.stopPropagation();
-    const rerun = b.dataset.act === 'rerun';
-    if (!confirm(rerun ? 'Run this task again? It edits the same folder and paid models cost money.' :
-      'Stop this worker?')) return;
-    const res = await fetch('/api/' + b.dataset.act, {method: 'POST', headers: {'X-Token': '__TOKEN__'},
-      body: JSON.stringify({id: b.dataset.id})});
+    const {act, id} = b.dataset, body = {id};
+    if (act === 'answer') {
+      body.text = (drafts[id] || '').trim();
+      if (!body.text) return alert('Write an answer first.');
+    }
+    if (!confirm({rerun: 'Run this task again? It edits the same folder and paid models cost money.',
+      answer: 'Send this answer and continue the task? The worker goes on in the same folder and paid models cost money.'}[act]
+      || 'Stop this worker?')) return;
+    const res = await fetch('/api/' + act, {method: 'POST', headers: {'X-Token': '__TOKEN__'}, body: JSON.stringify(body)});
     if (res.status === 403) return location.reload();      // the board restarted and has a new token
     const out = await res.json();
-    if (!out.ok) alert(out.message);
+    if (!out.ok) return alert(out.message);
+    if (act === 'answer') delete drafts[id];
   });
 }
 async function fetchLog(id) {
@@ -486,7 +751,8 @@ async function tick() {
     await Promise.all([...shown.values(), ...(location.hash ? [location.hash.slice(1)] : [])].map(fetchLog));
     const now = text + JSON.stringify(logs);
     // redrawing would close the tooltip being read
-    if (now !== drawn && tip.hidden) { drawn = now; last = text; render(JSON.parse(text)); }
+    // nor would it be kind to the answer being typed
+    if (now !== drawn && tip.hidden && !document.activeElement?.matches('textarea')) { drawn = now; last = text; render(JSON.parse(text)); }
   } catch (e) { sum.textContent = 'dashboard server not reachable'; }
   setTimeout(tick, 2000);
 }
@@ -527,8 +793,64 @@ def command_line(pid):
                           creationflags=subprocess.CREATE_NO_WINDOW).stdout
 
 
-def act(action, run_id):
-    """Stops or re-runs one worker run. Returns (ok, message). The id is only compared, never used as a path."""
+def busy_folder(worktree, logs):
+    return any(os.path.normcase(os.path.abspath(o["worktree"])) == os.path.normcase(os.path.abspath(worktree))
+               and stage(o, time.time() - os.path.getmtime(path)) in LIVE_STAGES
+               for path, o in ((p, parse(p)) for p in logs))
+
+
+def python_exe():
+    return re.sub(r"pythonw(\.exe)?$", r"python\1", sys.executable, flags=re.I)
+
+
+def watcher_running():
+    try:
+        with open(os.path.join(HERE, "logs", "watch.lock"), encoding="utf-8") as f:
+            pid = int(f.read().strip())
+    except (OSError, ValueError):
+        return False
+    import loop                     # only here: it pulls in the whole pipeline
+    return loop._pid_running(pid)
+
+
+def answer(report_id, text):
+    """Sends the user's answer to a blocked task: loop.py goes on in the same worktree with it as the worker's notes."""
+    item = next((b for b in blocked_tasks() if b["id"] == report_id), None)
+    if item is None:
+        return False, "that task is not waiting for an answer"
+    text = (text or "").strip()
+    if not text:
+        return False, "write an answer first"
+    if len(text) > 8000:
+        return False, "keep the answer under 8,000 characters"
+    if busy_folder(item["worktree"], glob.glob(os.path.join(HERE, "logs", "*.jsonl"))):
+        return False, "a worker is already running in that folder"
+    notes = os.path.join(HERE, "logs", f"answer-{report_id}.md")
+    try:
+        with open(notes, "x", encoding="utf-8") as f:       # "x": a second click can't start a second loop
+            f.write(f"# Why the task stopped\n\n{item['message']}\n\n"
+                    f"# The user's answer: follow it\n\n{text}\n")
+    except FileExistsError:
+        return False, "already answered"
+    try:
+        tracked = bool(load_task(item["task"])["status"])
+    except (OSError, UnicodeDecodeError, ValueError):
+        tracked = False
+    if tracked:                     # the watcher owns task files with a status: it starts the resumed loop
+        set_status(item["task"], "todo", resume=notes, reason=None)
+        return True, "queued: the watcher continues it" + ("" if watcher_running() else
+                                                           " (no watcher is running: start python loop.py --watch)")
+    subprocess.Popen([python_exe(), os.path.join(HERE, "loop.py"), "--repo", item["repo"], "--task", item["task"],
+                      "--resume", "--notes", notes], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return True, "continuing with your answer"
+
+
+def act(action, run_id, text=None):
+    """Stops or re-runs one worker run, or answers a blocked task. Returns (ok, message). The id is only compared,
+    never used as a path."""
+    if action == "answer":
+        return answer(run_id, text)
     logs = {os.path.basename(p)[:-len(".jsonl")]: p for p in glob.glob(os.path.join(HERE, "logs", "*.jsonl"))}
     path = logs.get(run_id)
     if not path:
@@ -551,12 +873,9 @@ def act(action, run_id):
     if action == "rerun":
         if not can_rerun(run, what):
             return False, "that run can't be re-run"
-        for other in logs.values():
-            o = parse(other)
-            if o["worktree"] == run["worktree"] and stage(o, time.time() - os.path.getmtime(other)) in LIVE_STAGES:
-                return False, "a worker is already running in that folder"
-        python = re.sub(r"pythonw(\.exe)?$", r"python\1", sys.executable, flags=re.I)
-        cmd = [python, os.path.join(HERE, "run_worker.py"), "--worktree", run["worktree"], "--task", run["task"],
+        if busy_folder(run["worktree"], logs.values()):
+            return False, "a worker is already running in that folder"
+        cmd = [python_exe(), os.path.join(HERE, "run_worker.py"), "--worktree", run["worktree"], "--task", run["task"],
                "--tier", run["tier"]]
         cmd += ["--notes", run["notes"]] if run.get("notes") and os.path.isfile(run["notes"]) else []
         cmd += [] if run.get("ponytail", True) else ["--no-ponytail"]
@@ -587,13 +906,19 @@ def notify(title, text):
 
 def watch(every=5):
     seen, warned = {}, None
-    new_alerts(state()["tasks"], seen)      # what was already waiting at startup is not news
+    first = state()
+    new_alerts(first["tasks"], seen)      # what was already waiting at startup is not news
+    stuck = {b["id"] for b in first["blocked"]}
     while True:
         time.sleep(every)
         try:
             data = state()
             for title, text in new_alerts(data["tasks"], seen):
                 notify(title, text)
+            for b in data["blocked"]:
+                if b["id"] not in stuck:
+                    stuck.add(b["id"])
+                    notify("Needs your answer", b["title"] + (": " + b["questions"][0] if b["questions"] else ""))
             if data["today"] >= BUDGET and warned != dt.date.today():
                 warned = dt.date.today()
                 notify("agentops budget", f"OpenRouter spend today is ${data['today']:.2f}, limit ${BUDGET:.2f}")
@@ -627,8 +952,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 or not secrets.compare_digest(self.headers.get("X-Token", "").encode(), TOKEN.encode())):
             return self.send_error(403)
         try:
-            run_id = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1000)))["id"]
-            ok, message = act(self.path.removeprefix("/api/"), str(run_id))
+            data = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 40000)))
+            text = data.get("text")
+            ok, message = act(self.path.removeprefix("/api/"), str(data["id"]), None if text is None else str(text))
         except (ValueError, KeyError, TypeError):
             return self.send_error(400)
         body = json.dumps({"ok": ok, "message": message}).encode()

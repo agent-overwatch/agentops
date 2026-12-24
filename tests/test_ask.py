@@ -106,6 +106,15 @@ def test_an_answering_run_is_shown_as_such():
     assert dashboard.stage(dict(run, status="done"), 1) == "done"
 
 
+def test_asking_run_records_the_claude_session_id(tmp_path, monkeypatch):
+    monkeypatch.delenv("AGENTOPS_SESSION_ID", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "claude-1")
+    answers(monkeypatch, tmp_path, "draft", "VERDICT: OK")
+    ask.answer(config.load(), "support", "why?")
+    [log] = (tmp_path / "logs").glob("support-*.jsonl")
+    assert json.loads(log.read_text(encoding="utf-8").splitlines()[0])["session"] == "claude-1"
+
+
 def test_default_agent_is_set_and_removed_without_touching_other_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(setup_opencode, "CONFIG", str(tmp_path))
     (tmp_path / "opencode.jsonc").write_text('{"theme": "x"}', encoding="utf-8")

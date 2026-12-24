@@ -58,3 +58,13 @@ def test_a_server_without_allow_gives_nothing(tmp_path, monkeypatch):
 def test_bad_server_settings_are_refused(tmp_path, monkeypatch, text):
     with pytest.raises(ValueError):
         load(tmp_path, monkeypatch, text)
+
+
+def test_repos_default_to_empty_and_bad_values_are_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "PATH", str(tmp_path / "none.yaml"))
+    assert config.load()["repos"] == {}
+    assert load(tmp_path, monkeypatch, "repos:\n  shop: C:/shop\n")["repos"] == {"shop": "C:/shop"}
+    with pytest.raises(ValueError):
+        load(tmp_path, monkeypatch, "repos:\n  shop: 3\n")
+    with pytest.raises(ValueError):
+        load(tmp_path, monkeypatch, "repos: [C:/shop]\n")

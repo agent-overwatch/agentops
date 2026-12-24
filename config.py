@@ -92,7 +92,7 @@ def _task_types(user, cfg):
 def load():
     with open(os.path.join(HERE, "models.json"), encoding="utf-8") as f:
         cfg = json.load(f)
-    cfg.update(final={"harness": "claude-code", "model": "opus"}, budget=2.50, pull_requests="ask", azure_token="", learner="", knowledge_bases={}, extras={r: _extras(r, {}) for r in HARNESSES})
+    cfg.update(final={"harness": "claude-code", "model": "opus"}, budget=2.50, pull_requests="ask", azure_token="", learner="", knowledge_bases={}, repos={}, extras={r: _extras(r, {}) for r in HARNESSES})
     if not os.path.isfile(PATH):
         cfg["mcp_servers"] = _mcp_servers(None)
         cfg["task_types"] = _task_types({}, cfg)
@@ -130,6 +130,10 @@ def load():
         raise ValueError(f"{PATH}: knowledge_bases must be names, each with the path to its index file")
     cfg["knowledge_bases"] = bases
     cfg["mcp_servers"] = _mcp_servers(user.get("mcp_servers"))
+    repos = user.get("repos") or {}
+    if not isinstance(repos, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in repos.items()):
+        raise ValueError(f"{PATH}: repos must be names, each with the path to its repository")
+    cfg["repos"] = repos
     cfg["task_types"] = _task_types(user.get("task_types"), cfg)
     cfg["pull_requests"] = user.get("pull_requests", "ask")
     if cfg["pull_requests"] not in ("ask", "auto"):
