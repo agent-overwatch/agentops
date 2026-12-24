@@ -16,6 +16,7 @@ import os
 import shutil
 
 import gate
+import usage
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROGRAM = {"opencode": "opencode", "claude-code": "claude", "codex": "codex"}
@@ -77,10 +78,10 @@ def reader_command(harness, model, folder):
     return _claude(model, "--output-format", "json", "--tools", READ_TOOLS)
 
 
-def _step(tokens, read, write, reason="stop"):
+def _step(tokens, read, write, hour=0, reason="stop"):
     return {"type": "step_finish", "part": {"type": "step-finish", "reason": reason, "cost": 0, "tokens": {
         "input": tokens.get("input_tokens") or 0, "output": tokens.get("output_tokens") or 0,
-        "cache": {"read": read, "write": write}}}}
+        "cache": {"read": read, "write": write, "write_1h": hour}}}}
 
 
 def _said(text):
@@ -105,7 +106,7 @@ def _claude_events(event):
                 yield _used(str(block.get("name")).lower(), block.get("input") or {})
     elif kind == "result":
         tokens = event.get("usage") or {}
-        yield _step(tokens, tokens.get("cache_read_input_tokens") or 0, tokens.get("cache_creation_input_tokens") or 0)
+        yield _step(tokens, tokens.get("cache_read_input_tokens") or 0, *usage.cache_writes(tokens).values())
         if event.get("is_error"):
             yield _error(event.get("result") or event.get("subtype") or "Claude request failed")
 

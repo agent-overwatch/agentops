@@ -26,8 +26,10 @@ run before the checks and the commit, for things like a version bump.
 `result`, `reason` and `pid`. A file that says `planned`, or has no `status`, is never picked up. `resume: <notes file>` (written by the
 dashboard's answer box) makes the watcher go on in the task's existing worktree with those notes.
 """
+import datetime as dt
 import os
 import tempfile
+import time
 
 
 def load_task(path):
@@ -106,6 +108,17 @@ def set_status(path, status, **fields):
         except OSError:
             pass
         raise
+
+
+def new_log(folder, name):
+    """A new, empty log. Two runs that start in the same second must not share one, so the later waits for the next."""
+    while True:
+        path = os.path.join(folder, f"{name}-{dt.datetime.now():%Y%m%d-%H%M%S}.jsonl")
+        try:
+            open(path, "x").close()
+            return path
+        except FileExistsError:
+            time.sleep(.1)
 
 
 def session_id():

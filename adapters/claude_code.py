@@ -21,7 +21,7 @@ def add_skills(t, names):
 def tail(path):
     """Feeds the new complete lines of a Claude Code transcript into its running summary."""
     t = TAILS.setdefault(path, {"offset": 0, "start": None, "model": None, "title": None, "events": [], "tools": 0,
-                                "out": {}, "in": {}, "cache_read": {}, "cache_write": {}, "when": {}, "stop": None, "say": "",
+                                "out": {}, "in": {}, "cache_read": {}, "cache_write": {}, "cache_write_1h": {}, "when": {}, "stop": None, "say": "",
                                 "asked": "", "prompts": [], "tool": "", "skills": [], "edits": [], "prs": {}, "pending": {},
                                 "issue": None, "cwd": None, "reviewing": False, "coded": False})
     with open(path, "rb") as f:
@@ -67,7 +67,9 @@ def tail(path):
         t["out"][msg.get("id")] = usage.get("output_tokens", 0)     # repeated per block, so keyed by message
         t["in"][msg.get("id")] = usage.get("input_tokens") or 0
         t["cache_read"][msg.get("id")] = usage.get("cache_read_input_tokens") or 0
-        t["cache_write"][msg.get("id")] = usage.get("cache_creation_input_tokens") or 0
+        hour = (usage.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0     # these cost more
+        t["cache_write"][msg.get("id")] = max((usage.get("cache_creation_input_tokens") or 0) - hour, 0)
+        t["cache_write_1h"][msg.get("id")] = hour
         if e.get("timestamp"):      # dated per message, so a session spanning days is counted by day, not at its end
             t["when"][msg.get("id")] = dt.datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00")).timestamp()
         for block in msg.get("content") or []:
@@ -139,6 +141,9 @@ def usage_entries(u, session, role_name):
     for mid in u["in"]:
         tokens = {"input": u["in"].get(mid, 0), "output": u["out"].get(mid, 0),
                   "cache_read": u["cache_read"].get(mid, 0), "cache_write": u["cache_write"].get(mid, 0)}
+        hour = (u.get("cache_write_1h") or {}).get(mid)
+        if hour:
+            tokens["cache_write_1h"] = hour
         if any(tokens.values()):
             out.append({"role": role_name, "model": u["model"], "session": session,
                         "ts": when.get(mid), "tokens": tokens})

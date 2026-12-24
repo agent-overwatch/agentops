@@ -263,6 +263,7 @@ def lanes(agents, grouped=False):
             "cost": round(sum(a["cost"] for a in group), 4),
             "rounds": sum(bool(a.get("revision")) for a in coders),
             "live": any(a["state"] in ("working", *LIVE_STAGES) for a in group),
+            "task_file": (last_coder or {}).get("task_file") or "", "runs": [a.get("id") for a in group],
         })
     return out
 
@@ -354,8 +355,15 @@ def task_paths(repos):
     return out
 
 
-def taskfiles(repos):
-    """Every task file the watcher scans that has a status."""
+def taskfiles(repos, records=()):
+    """Every task file the watcher scans that has a status, with the tokens and list price of its model calls, and of
+    the whole plan it belongs to (planning included)."""
+    by_task, by_folder, plans = {}, {}, {}
+    for r in records:
+        if r.get("task"):
+            key = usage.task_key(r["task"])
+            by_task.setdefault(key, []).append(r)
+            by_folder.setdefault(os.path.dirname(key), []).append(r)
     out = []
     for task_id, path in task_paths(repos).items():
         try:
@@ -366,7 +374,11 @@ def taskfiles(repos):
         if not task["status"]:
             continue
         repo, _, name = task_id.partition("/")
-        out.append({"repo": repo, "name": name,
+        key = usage.task_key(path)
+        folder = os.path.dirname(key)
+        if folder not in plans and os.path.isfile(os.path.join(os.path.dirname(path), "PLAN.md")):
+            plans[folder] = usage.spent(by_folder.get(folder, []))
+        out.append({"repo": repo, "name": name, "spent": usage.spent(by_task.get(key, [])), "plan_spent": plans.get(folder),
                     "title": task["title"], "type": task["type"], "after": task["after"], "status": task["status"], "from": task["from"],
                     "reason": task["reason"], "result": task["result"] if _inside_logs(task["result"]) else "",
                     "mtime": when})         # the page groups "done today" by it
@@ -416,6 +428,10 @@ def read_state(hours):
             print(f"opencode: {e}", file=sys.stderr) if sys.stderr else None
     all_usage = usage.within(usage.read(os.path.join(HERE, "logs", "usage.jsonl"))
                              + usage.planner(plan_tasks.values()), 30)
+    by_run = {}
+    for r in all_usage:
+        if r.get("run"):
+            by_run.setdefault(os.path.basename(r["run"]).removesuffix(".jsonl"), []).append(r)
     spent, workers, claude = 0.0, {}, {}
     for task in tasks.values():
         prs = {}
@@ -466,6 +482,7 @@ def read_state(hours):
             "title": run["title"],
             "model": " \u2192 ".join(m["name"] for m in run["models"]), "state": what, "start": run["start"],
             "seconds": seconds, "tools": run["tools"], "usage": f"${run['cost']:.4f}",
+            "spent": usage.spent(by_run.get(run["id"], [])), "task_file": task_file,
             "worktree": run["worktree"],
             "task": os.path.basename(task_file)[:-3] if task_file.endswith(".md") else "",
             "revision": bool(run["revision"]), "cost": run["cost"],
@@ -482,13 +499,18 @@ def read_state(hours):
         task["busy"] = busy
         task["kinds"] = sorted({a["kind"] for a in task["agents"] if a.get("kind")})   # Claude subagents have none
         task["handovers"] = handovers(task.pop("runs"), task.pop("edits"))
-        task["usage_total"] = usage.totals(usage.group([r for r in all_usage if r.get("session") == key]))
+        task["usage_total"] = usage.spent([r for r in all_usage if r.get("session") == key]      # else: its workers' runs
+                                          or [r for a in task["agents"] for r in by_run.get(a.get("id"), [])])
         names = {"app": "OpenCode", "agent": "OpenCode"} if task.get("harness") == "OpenCode" else {}
         task["urgent"], task["you"] = (your_move(t, task["state"] == "working", now - task["last"], busy, **names) if t
                                        else (False, "Nothing"))
         task["action"] = action_summary(t["say"]) if task["urgent"] else None
         task["pipeline"] = pipeline(task)
         task["lanes"] = lanes(task["agents"], task.get("grouped", False))
+        for lane in task["lanes"]:           # by task, so the final verdict counts; by run, for older review records
+            file, ids = usage.task_key(lane.pop("task_file")), set(lane.pop("runs"))
+            lane["spent"] = usage.spent([r for r in all_usage if file and usage.task_key(r.get("task")) == file
+                                         or r.get("run") and os.path.basename(r["run"]).removesuffix(".jsonl") in ids])
     for key, task in tasks.items():
         if not task.get("grouped") or not re.fullmatch(r"[a-zA-Z0-9_-]+", key):
             continue
@@ -516,7 +538,7 @@ def read_state(hours):
     except Exception as e:              # noqa: BLE001 - a broken settings file must not blank the board
         repos, settings_error, mcp, types = {}, str(e), [], ["development"]
     return {"tasks": [dict(v, id=k) for k, v in order], "today": spent, "budget": BUDGET, "workers": workers,
-            "claude": claude, "usage": panels, "mcp": mcp, "blocked": blocked_tasks(), "taskfiles": taskfiles(repos),
+            "claude": claude, "usage": panels, "mcp": mcp, "blocked": blocked_tasks(), "taskfiles": taskfiles(repos, all_usage),
             "settings_error": settings_error, "repos": list(repos or {}), "types": types}
 
 
@@ -597,7 +619,7 @@ function box(a, key) {
   const live = LIVE.includes(a.state);
   return `<div class="box agent ${live ? 'live' : ''}" data-key="${esc(key)}" data-id="${esc(a.id)}">${kindBadge(a.kind)}<b>${esc(a.title)}</b>
     <span class="tag ${a.state.replace(' ', '')}">${esc(a.state)}</span>
-    <div class="small">${esc(a.model)} - ${dur(a.seconds)} - ${a.tools} tool calls - ${esc(a.usage)}</div>
+    <div class="small">${esc(a.model)} - ${dur(a.seconds)} - ${a.tools} tool calls - ${tokens(a.spent) || esc(a.usage)}</div>
     ${skills(a.skills)}${used(a)}
     ${a.handed ? `<div class="small">&#8595; handed: ${esc(a.handed.slice(0, 90))}</div>` : ''}
     ${a.returned ? `<div class="small">&#8593; returned: ${esc(a.returned.slice(0, 110))}</div>` : ''}
@@ -617,9 +639,13 @@ function column(t, name) {
     (hidden ? `<div class="small">+ ${hidden} earlier</div>` : '') + '</div>';
 }
 const k = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : n;
-const sessusage = t => { const u = t.usage_total; return !u || !u.calls ? '' :
-  ` \u00b7 ${k(u.input)} in / ${k(u.output)} out / ${k(u.cache_read)} cache read / ${k(u.cache_write)} cache write` +
-  ` \u00b7 list ${esc(u.list_label || 'no price')}`; };
+const tokens = u => !u || !u.calls ? '' :
+  `${k(u.input)} in / ${k(u.output)} out / ${k(u.cache_read)} cache read / ${k(u.cache_write)} cache write` +
+  ` \u00b7 list ${esc(u.list_label || 'no price')}`;
+const sessusage = t => tokens(t.usage_total) && ' \u00b7 ' + tokens(t.usage_total);
+// short, for a lane: the list price, with a + when a model in it has no price
+const price = l => !l.spent || !l.spent.calls ? `$${l.cost.toFixed(2)}` : l.spent.list_label === 'no price' ? 'no price' :
+  `$${l.spent.list.toFixed(2)}${l.spent.unpriced.length ? '+' : ''}`;
 let period = 'today';
 function money(d) {
   const share = d.today / d.budget, cls = share >= 1 ? 'over' : share >= 0.8 ? 'near' : 'dim';
@@ -665,10 +691,18 @@ function tasklist(d) {
   }
   const plans = new Set(), folder = t => t.repo + '/' + t.name.split('/').slice(0, -1).join('/');
   const first = t => !plans.has(folder(t)) && plans.add(folder(t));         // one Start button per plan
-  const body = ['planned', 'running', 'todo', 'blocked', 'done', 'cancelled'].filter(s => groups[s].length).map(s =>
+  const byPlan = {};
+  for (const t of d.taskfiles) if (t.plan_spent) (byPlan[folder(t)] ??= []).push(t);
+  const ended = t => t.status === 'done' || t.status === 'cancelled';
+  const shownPlans = Object.entries(byPlan).filter(([, ts]) => ts.some(t => !ended(t) || new Date(t.mtime * 1000).toDateString() === today));
+  const planCol = !shownPlans.length ? '' : `<div class="col"><h3>Plans (${shownPlans.length})</h3>` + shownPlans.map(([name, ts]) =>
+    `<div class="box"><b>${esc(name)}</b><div class="small">${ts.filter(t => t.status === 'done').length} of ${ts.length} tasks done</div>
+      <div class="small">${tokens(ts[0].plan_spent) || 'no model calls yet'}</div></div>`).join('') + '</div>';
+  const body = planCol + ['planned', 'running', 'todo', 'blocked', 'done', 'cancelled'].filter(s => groups[s].length).map(s =>
     `<div class="col"><h3>${s[0].toUpperCase() + s.slice(1)} (${groups[s].length})</h3>` +
     groups[s].map(t => `<div class="box"><b>${esc(t.title)}</b> <span class="tag ${esc(t.status)}">${esc(t.status)}</span>
       <div class="small">${t.type === 'development' ? '' : esc(t.type) + ' - '}${esc(t.repo)}/${esc(t.name)}${t.after.length ? ' - after ' + esc(t.after.join(', ')) : ''}${t.from ? ' - from ' + esc(t.from) : ''}</div>
+      ${tokens(t.spent) ? `<div class="small">${tokens(t.spent)}</div>` : ''}
       ${t.reason ? `<div class="small">${esc(t.reason)}</div>` : ''}
       ${t.result ? `<div class="small">${esc(t.result)}</div>` : ''}
       ${t.status === 'blocked' || t.status === 'cancelled' ? `<button data-act="retry" data-id="${esc(t.repo + '/' + t.name)}">Retry</button>` : ''}
@@ -732,12 +766,12 @@ function branches(t) {
   const lines = [], labels = [];
   t.lanes.forEach((l, k) => {
     const [color, word, cls] = look(l), top = k ? y(k - 1) : 0, at = y(k);
-    const more = `$${l.cost.toFixed(2)}` + (l.rounds ? ` \u00b7 ${l.rounds} fix${l.rounds > 1 ? 'es' : ''}` : '');
+    const more = price(l) + (l.rounds ? ` \u00b7 ${l.rounds} fix${l.rounds > 1 ? 'es' : ''}` : '');
     // the task title says what the agent does; a worker's own last line is often only about its last fix
     const said = l.title || l.summary || l.name;
     const short = said.length > 60 ? said.slice(0, 59) + '\u2026' : said;
-    const tip = esc(`${l.name}: ${said}${l.summary && l.summary !== said ? '\nlast report: ' + l.summary : ''}\n${l.state} \u00b7 $${l.cost.toFixed(4)}` +
-                    (l.rounds ? ` \u00b7 ${l.rounds} fix round${l.rounds > 1 ? 's' : ''}` : ''));
+    const tip = esc(`${l.name}: ${said}${l.summary && l.summary !== said ? '\nlast report: ' + l.summary : ''}\n${l.state} \u00b7 `) + (tokens(l.spent) || `$${l.cost.toFixed(4)}`) + esc(
+                    l.rounds ? ` \u00b7 ${l.rounds} fix round${l.rounds > 1 ? 's' : ''}` : '');
     const seg = (x1, y1, x2, y2, end = '') =>
       `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="2"${end}/>`;
     lines.push(`<g class="${cls}">${seg(CODE, top, CODE, at)}${seg(CODE, at, REVIEW, at)}` +
@@ -793,7 +827,7 @@ function full(t) {
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${t.queue.steps.map((s,i) =>
       `<span class="chip" style="${s===t.queue.stage?'border:1px solid #62d9ae;color:#62d9ae':''}">${i+1}. ${esc(s)}</span>`).join('')}</div></div>` : ''}
     ${t.action ? `<div class="box" style="border:2px solid #f2a623"><b>What you need to do</b><div class="ask">${esc(t.action.text || t.you)}</div>${t.action.links.map(u => link(u, u)).join('<br>')}</div>` : ''}
-    <div class="box"><b>Session log</b><div class="small">${esc(t.model || '')} - ${t.agents.length} agents - $${t.cost.toFixed(2)} - ${k(t.tokens)} tokens out${sessusage(t)}</div>${skills(t.skills)}
+    <div class="box"><b>Session log</b><div class="small">${esc(t.model || '')} - ${t.agents.length} agents - $${t.cost.toFixed(2)} paid - ${k(t.tokens)} tokens out${sessusage(t)}</div>${skills(t.skills)}
       <pre data-log="session">${(logs[t.id] && logs[t.id].length ? logs[t.id] : t.events).map(esc).join('\n')}</pre></div>
     ${reports.length ? '<h2>Reviews</h2>' + reports.slice(-4).reverse().map(a => `<div class="box"><b>${esc(a.title)}</b> <span class="small">${esc(a.model)}</span><div class="ask">${esc(a.report)}</div></div>`).join('') : ''}
     ${fixbox(t)}

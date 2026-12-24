@@ -113,10 +113,13 @@ line; read the file it names only when you need details (keeps an orchestrating 
 ## Usage and list prices
 Every model call is recorded in `logs/usage.jsonl` with its role (`coder`, `reviewer`, `final`, `investigation`,
 `learner`; planner sessions are read from their transcripts), its model and its input, output and cache tokens. The
-dashboard's Usage panel and `python usage.py --days 7 [--by role|model|session]` show what each role and model used,
-what was actually paid and the list-price estimate. Prices are USD per 1M tokens: Claude models in `prices.json`
-(with their `cache_read` and `cache_write` prices), OpenRouter models in `models.json` under `prices`. Nothing fetches
-prices, so update those files by hand when a price changes; a model with no entry shows "no price", never a guess.
+dashboard's Usage panel and `python usage.py --days 7 [--by role|model|session|task|plan]` show what each used, what was
+actually paid and the list-price estimate. The dashboard shows the same per session, agent, task and plan; a task's
+total covers its coding, reviews and final verdict, and a plan's also the planning. Prices are USD per 1M tokens: Claude models in `prices.json`
+(with their `cache_read`, `cache_write` and one-hour `cache_write_1h` prices), OpenRouter models in `models.json` under `prices`. Nothing fetches
+prices, so update those files by hand when a price changes; a model with no entry is never guessed:
+it shows "no price", and a total says how many models it leaves out ("$0.13 + 1 model without a price"). Claude Haiku
+5.5 costs more for prompts over 100K tokens; the estimate uses the normal price.
 
 ## Task file
 ```

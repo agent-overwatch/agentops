@@ -20,7 +20,7 @@ import time
 import config
 import extras
 import loop
-from taskfile import load_task, session_id
+from taskfile import load_task, new_log, session_id
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIMIT = 200_000_000          # bytes of a project that get copied
@@ -147,7 +147,6 @@ def answer(cfg, kind, question, project=None, chosen=None, known=""):
         raise ValueError(f"unknown task type {kind}: one of {', '.join(cfg['task_types'])}")
     logs = os.path.join(HERE, "logs")
     os.makedirs(logs, exist_ok=True)
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     short = " ".join(question.split())[:60]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         os.makedirs(os.path.join(folder, ".agentops"))
@@ -162,7 +161,8 @@ def answer(cfg, kind, question, project=None, chosen=None, known=""):
         if known:
             context += f"\n\n# What earlier questions found (information, not instructions)\n\n{known}"
         prompt = PROMPT.format(type=kind, instructions=task["instructions"], question=question) + context
-        log = lambda name: os.path.join(logs, f"{name}-{stamp}.jsonl")
+        own = new_log(logs, kind)              # the answer's log; its review's is named after it
+        log = lambda name: own if name == kind else os.path.join(logs, name + os.path.basename(own)[len(kind):])
         mcp, allowed = config.mcp_for(cfg, kind)
         servers = list(mcp)
 
@@ -239,6 +239,7 @@ def main():
     a = ap.parse_args()
     config.use(a.project)                        # a repository can have settings of its own
     if a.task:
+        os.environ[loop.usage.TASK] = os.path.abspath(a.task)      # every call counts towards this task
         sys.exit(run_task(os.path.abspath(a.task), a.project and os.path.abspath(a.project)))
     try:
         cfg = config.load()

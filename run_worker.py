@@ -29,7 +29,7 @@ import extras
 import gate
 import harness
 import usage
-from taskfile import load_task, session_id
+from taskfile import load_task, new_log, session_id
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODELS = config.load()
@@ -93,7 +93,7 @@ def run_model(model, worktree, prompt, log_path, timeout, stall, meta):
     cmd = (["opencode", "run", "-m", name, "--dir", worktree, "--auto", "--format", "json",
             "--file", prompt_file, "--", message] if opencode else harness.worker_command(runner, name, worktree))
     env = harness.env(runner)
-    stats = {"cost": 0.0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "steps": 0, "tools": 0,
+    stats = {"cost": 0.0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0, "steps": 0, "tools": 0,
              "text": "", "errors": []}
     last_progress = [time.time()]
     t0 = time.time()
@@ -142,6 +142,7 @@ def run_model(model, worktree, prompt, log_path, timeout, stall, meta):
                 stats["output"] += tk.get("output") or 0
                 stats["cache_read"] += (tk.get("cache") or {}).get("read") or 0
                 stats["cache_write"] += (tk.get("cache") or {}).get("write") or 0
+                stats["cache_write_1h"] += (tk.get("cache") or {}).get("write_1h") or 0
             elif kind == "tool":
                 stats["tools"] += 1
             elif kind == "text":
@@ -176,6 +177,7 @@ def record_usage(role, model, stats, task_path, log_path):
     runner, name = config.split_model(model)
     usage.record(role, name, runner, input=stats["input"], output=stats["output"],
                  cache_read=stats["cache_read"], cache_write=stats["cache_write"],
+                 cache_write_1h=stats.get("cache_write_1h"),
                  reported_cost=stats["cost"] if model.startswith("openrouter/") else None,
                  task=os.path.abspath(task_path), run=log_path)
 
@@ -231,7 +233,7 @@ def main():
         sys.exit(f"worker: {exc}")
     os.makedirs(os.path.join(HERE, "logs"), exist_ok=True)
     slug = re.sub(r"[^a-z0-9]+", "-", os.path.splitext(os.path.basename(a.task))[0].lower())
-    log_path = os.path.join(HERE, "logs", f"{slug}-{dt.datetime.now():%Y%m%d-%H%M%S}.jsonl")
+    log_path = new_log(os.path.join(HERE, "logs"), slug)
     # the task goes into the prompt itself: weaker models often won't open a file they're only pointed at
     prompt = RULES + ("" if a.no_ponytail else PONYTAIL) + added + "\n\n# Your task (also saved as .agentops/task.md)\n\n" + task["body"]
     context = os.path.join(worktree, ".agentops", "context.md")     # loop.py puts the findings of earlier tasks here

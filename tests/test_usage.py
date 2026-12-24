@@ -8,7 +8,9 @@ import time
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import ask  # noqa: E402
 import dashboard  # noqa: E402
+import harness  # noqa: E402
 import loop  # noqa: E402
 import run_worker  # noqa: E402
 import usage  # noqa: E402
@@ -75,6 +77,7 @@ def test_run_model_sums_cache_tokens_and_records_them(tmp_path, monkeypatch):
 def test_real_verdict_reads_text_and_usage_from_json(tmp_path, monkeypatch):
     (tmp_path / ".agentops").mkdir()
     seen, commands = [], []
+    monkeypatch.setattr(harness.shutil, "which", lambda name: name)      # Claude Code need not be installed
     monkeypatch.setattr(loop.usage, "record", lambda *a, **k: seen.append((a, k)))
 
     def fake_run(cmd, **kw):
@@ -91,7 +94,8 @@ def test_real_verdict_reads_text_and_usage_from_json(tmp_path, monkeypatch):
     assert "--output-format" in commands[-1] and "json" in commands[-1]
     args, fields = seen[0]
     assert args == ("final", "opus", "claude-code")
-    assert fields == {"input": 11, "output": 12, "cache_read": 13, "cache_write": 14, "task": "task.md"}
+    assert fields == {"input": 11, "output": 12, "cache_read": 13, "cache_write": 14, "cache_write_1h": 0, "task": "task.md",
+                      "run": None}
 
 
 def test_claude_code_adapter_keeps_the_four_token_kinds_apart(tmp_path):
@@ -136,7 +140,7 @@ def _hermetic_dashboard(monkeypatch, sessions=None):
     monkeypatch.setattr(dashboard.claude_code, "sessions", sessions or (lambda hours, now: {}))
     monkeypatch.setattr(dashboard.opencode, "sessions", lambda *a, **k: {})
     monkeypatch.setattr(dashboard.config, "load", lambda: {})
-    monkeypatch.setattr(dashboard, "taskfiles", lambda repos: [])
+    monkeypatch.setattr(dashboard, "taskfiles", lambda *a: [])
     monkeypatch.setattr(dashboard, "blocked_tasks", lambda: [])
 
 
@@ -204,3 +208,108 @@ def test_dashboard_still_works_with_a_broken_price_file(tmp_path, monkeypatch):
          "input": 1_000_000, "session": "s1"}) + "\n", encoding="utf-8")
     panels = dashboard.state()["usage"]        # a broken price file must not blank the board
     assert panels["today"]["rows"][0]["list_label"] == "no price"
+
+
+def test_a_model_without_a_price_does_not_hide_the_rest():
+    known = {"role": "final", "model": "claude-opus-5-6", "input": 1_000_000}
+    other = {"role": "coder", "model": "github-copilot/gpt-x", "input": 10}
+    assert usage.spent([known, other, other])["list_label"] == "$4.0000 + 1 model without a price"
+    assert usage.spent([known, other, {**other, "model": "y"}])["list_label"] == "$4.0000 + 2 models without a price"
+    assert usage.spent([other])["list_label"] == "no price"
+    assert usage.spent([known, {"model": "y"}])["list_label"] == "$4.0000"      # a call with no tokens costs nothing
+    assert usage.spent([])["list_label"] == ""
+
+
+def test_claude_cache_writes_kept_for_an_hour_cost_more(tmp_path):
+    said = {"input_tokens": 0, "cache_creation_input_tokens": 1_000_000,
+            "cache_creation": {"ephemeral_1h_input_tokens": 600_000, "ephemeral_5m_input_tokens": 400_000}}
+    writes = usage.cache_writes(said)
+    assert writes == {"cache_write": 400_000, "cache_write_1h": 600_000}
+    assert usage.price("opus", writes) == pytest.approx(.4 * 5 + .6 * 8)
+    [event] = harness.events("claude-code", json.dumps({"type": "result", "usage": said}))
+    assert event["part"]["tokens"]["cache"] == {"read": 0, "write": 400_000, "write_1h": 600_000}
+    path = tmp_path / "session.jsonl"
+    path.write_text(json.dumps({"type": "assistant", "message": {"id": "m", "model": "claude-opus-5-6", "content": [],
+                                                                 "usage": said}}) + "\n", encoding="utf-8")
+    entries = claude_code.usage_entries(claude_code.tail(str(path)), "s", "planner")
+    [record] = usage.planner([{"last": 1, "usage": entries}])
+    assert usage.spent([record])["list_label"] == "$6.8000" and usage.spent([record])["cache_write"] == 1_000_000
+
+
+def _plan(tmp_path):
+    folder = tmp_path / "repo" / "tasks" / "export"
+    folder.mkdir(parents=True)
+    for name in ("export-csv", "export-join"):
+        (folder / f"{name}.md").write_text(f"---\ntitle: {name}\nallowed: a.py\nchecks: x\nstatus: done\n---\n\nbody\n",
+                                           encoding="utf-8")
+    (folder / "PLAN.md").write_text("# Plan: export\n", encoding="utf-8")
+    return folder
+
+
+def test_every_call_a_task_starts_counts_towards_it(tmp_path, monkeypatch):
+    folder = _plan(tmp_path)
+    csv, review = str(folder / "export-csv.md"), os.path.join(usage.HERE, "templates", "review.md")
+    monkeypatch.setenv(usage.TASK, csv)                       # as loop.py, ask.py and plan.py set it
+    usage.record("reviewer", "haiku", "claude-code", input=1_000_000, task=review)
+    monkeypatch.setenv(usage.TASK, str(folder / "PLAN.md"))
+    usage.record("planner", "opus", "claude-code", input=1_000_000)
+    monkeypatch.delenv(usage.TASK)
+    usage.record("coder", "sonnet", "claude-code", input=1_000_000, task=csv)
+    usage.record("reviewer", "haiku", "claude-code", input=1_000_000, task=review)        # a review on its own
+    rows = {r["name"]: (r["calls"], round(r["list"], 4)) for r in usage.group(usage.read(), "task")}
+    assert rows == {"export/export-csv": (2, 2.1), "export/PLAN": (1, 4.0), "": (1, .1)}
+    rows = {r["name"]: (r["calls"], round(r["list"], 4)) for r in usage.group(usage.read(), "plan")}
+    assert rows == {"export": (3, 6.1), "": (1, .1)}
+    assert "(no plan)" in usage.table(usage.group(usage.read(), "plan"), "plan")
+
+
+def test_the_board_shows_what_a_task_and_its_plan_cost(tmp_path, monkeypatch):
+    folder = _plan(tmp_path)
+    monkeypatch.setattr(dashboard.hosts, "git", lambda *a: "true")
+    record = {"model": "claude-opus-5-6", "input": 1_000_000}
+    files = dashboard.taskfiles(
+        {"r": {"path": str(tmp_path / "repo"), "tasks": str(tmp_path / "repo" / "tasks")}},
+        [{**record, "task": str(folder / "PLAN.md")}, {**record, "task": str(folder / "export-csv.md")}])
+    got = {f["name"]: (f["spent"]["list_label"], f["plan_spent"]["list_label"]) for f in files}
+    assert got == {"export/export-csv": ("$4.0000", "$8.0000"), "export/export-join": ("", "$8.0000")}
+
+
+def test_a_lane_counts_its_final_verdict_and_an_agent_its_own_run(tmp_path, monkeypatch):
+    _hermetic_dashboard(monkeypatch)
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    now, records = dashboard.dt.datetime.now().isoformat(), []
+    for name in ("one", "two"):
+        task, run = str(tmp_path / f"{name}.md"), str(logs / f"{name}.jsonl")
+        (logs / f"{name}.jsonl").write_text("".join(json.dumps(e) + "\n" for e in (
+            {"type": "agentops_start", "model": "claude-code:opus", "at": now, "title": name, "worktree": f"/wt/{name}",
+             "task": task, "tier": "cheap", "kind": "development"},
+            {"type": "agentops_end", "status": "done", "seconds": 1})), encoding="utf-8")
+        records += [{"ts": time.time(), "role": role, "model": "opus", "harness": "claude-code", "input": 1_000_000,
+                     "task": task, "run": run if role == "coder" else None} for role in ("coder", "final")]
+    (logs / "usage.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    [session] = dashboard.state()["tasks"]
+    assert [lane["spent"]["list_label"] for lane in session["lanes"]] == ["$8.0000", "$8.0000"]
+    assert [a["spent"]["list_label"] for a in session["agents"]] == ["$4.0000", "$4.0000"]
+    assert session["usage_total"]["list_label"] == "$8.0000"        # no session to count by: the two workers' runs
+
+
+def test_a_run_of_a_task_file_names_the_task_for_all_its_calls(tmp_path, monkeypatch):
+    task = _plan(tmp_path) / "export-csv.md"
+    monkeypatch.setattr(loop, "run_loop", lambda *a, **k: ("ready", ""))
+    monkeypatch.setattr(sys, "argv", ["loop.py", "--repo", str(tmp_path), "--task", str(task)])
+    with pytest.raises(SystemExit):
+        loop.main()
+    assert os.environ[usage.TASK] == str(task)
+    monkeypatch.setattr(ask, "run_task", lambda *a: 0)
+    monkeypatch.setattr(sys, "argv", ["ask.py", "--task", str(tmp_path / "why.md")])
+    with pytest.raises(SystemExit):
+        ask.main()
+    assert os.environ[usage.TASK] == str(tmp_path / "why.md")
+
+
+def test_runs_started_in_the_same_second_get_a_log_each(tmp_path):
+    import taskfile
+    names = {taskfile.new_log(str(tmp_path), "review") for _ in range(3)}
+    assert len(names) == 3 and len(os.listdir(tmp_path)) == 3

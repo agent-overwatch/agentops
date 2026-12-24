@@ -521,8 +521,7 @@ def _claude(worktree, model, prompt, role="final", task=None, log=None):
     usage.record(role, model, "claude-code",
                  input=tokens.get("input_tokens") or 0, output=tokens.get("output_tokens") or 0,
                  cache_read=tokens.get("cache_read_input_tokens") or 0,
-                 cache_write=tokens.get("cache_creation_input_tokens") or 0,
-                 task=task)
+                 **usage.cache_writes(tokens), task=task, run=log)
     if r.returncode != 0:
         raise RuntimeError((r.stderr or reply.get("result") or "").strip() or "claude failed")
     if reply.get("is_error"):
@@ -551,7 +550,7 @@ def _codex(worktree, model, prompt, role="final", task=None, log=None):
         elif part["type"] == "step-finish":
             tokens = part["tokens"]
             usage.record(role, model, "codex", input=tokens["input"], output=tokens["output"],
-                         cache_read=tokens["cache"]["read"], task=task)
+                         cache_read=tokens["cache"]["read"], task=task, run=log)
     if r.returncode != 0 or not said:
         raise RuntimeError(error or r.stderr.strip()[-1000:] or "codex gave no answer")
     return said
@@ -658,7 +657,7 @@ def opencode_verdict(worktree, model, text=VERDICT_PROMPT, log=None, mcp=None, a
             used["cache_write"] += (tokens.get("cache") or {}).get("write") or 0
             cost += part.get("cost") or 0
     usage.record(USAGE_ROLE, model, "opencode", reported_cost=cost if model.startswith("openrouter/") else None,
-                 **used)
+                 run=log, **used)
     if r.returncode != 0 or not said:
         raise RuntimeError(error or r.stderr.strip()[-1000:] or "opencode gave no verdict")
     return said
@@ -1126,6 +1125,7 @@ def main():
     if a.resume != bool(a.notes):
         ap.error("--resume and --notes go together")
     config.use(a.repo)                           # the repository's own settings, for this process and its workers
+    os.environ[usage.TASK] = os.path.abspath(a.task)       # so the reviews are counted with the task too
     if load_task(a.task)["type"] not in ("development", "join"):
         ap.error("that is a question, not a coding task: run python ask.py --task FILE")
     status, _ = run_loop(a.repo, a.task, a.tier, a.final_model, real_worker, real_review, real_verdict, base=a.base,

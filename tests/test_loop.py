@@ -375,6 +375,7 @@ def test_verdict_diff_ignores_later_commits_on_main(env, monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, "VERDICT: PASS", "")
 
     monkeypatch.setattr(loop.subprocess, "run", fake_run)
+    monkeypatch.setattr(loop.harness.shutil, "which", lambda name: name)      # Claude Code need not be installed
     loop.real_verdict(str(wt), {"body": "x"}, "opus")
     diff = (wt / ".agentops" / "change.diff").read_text(encoding="utf-8")
     assert "worker.txt" in diff and "later.txt" not in diff

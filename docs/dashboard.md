@@ -8,7 +8,7 @@ calls as they happen, and cost. A Windows notification appears when a session as
 `~/.claude/projects`) appear too, with output tokens in place of dollars. Each session lists links to the pull requests Claude Code recorded for it, and to the last GitHub issue it named or opened with `gh issue`.
 
 When a session runs workers in several folders at the same time, a git-style branch per folder drops from Code and merges back up into Review: green when passed, slowly
-breathing yellow while it is still being coded, reviewed or fixed, with what it does (its task title), cost and fix rounds beside it.
+breathing yellow while it is still being coded, reviewed or fixed, with what it does (its task title), list price and fix rounds beside it (`+` after the price: a model in it has no price; hover for the tokens).
 
 Running workers have a Stop button, failed coding runs a Re-run button (same task, tier and folder; asks first).
 A finished coding run also takes fix notes: type them in its detail view and press **Send fix notes**. A run that
@@ -25,7 +25,8 @@ continue**: it is saved to `logs/answer-<report>.md` with the findings and `loop
 folder (asks first; one answer per report). A new block shows up again, with a desktop notification. This reaches
 AgentOps tasks only, not a Claude Code session you have open.
 
-The Usage panel totals calls, tokens and money per role and model for today, 7 and 30 days; the daily warning is $2.50 (`AGENTOPS_DAILY_BUDGET` changes it).
+**Tokens and cost.** Every session, agent box and task shows its tokens and list price, and the Tasks panel starts with a total per plan: planning, every
+task and the final step, over the last 30 days. List price is what the API would charge for those tokens, not a bill. The Usage panel totals calls, tokens and money per role and model for today, 7 and 30 days; the daily warning is $2.50 (`AGENTOPS_DAILY_BUDGET` changes it).
 
 To start it now and at every sign-in: `.\autostart.ps1` (undo with `.\autostart.ps1 -Remove`, which leaves the
 running copy until you sign out). Tests: `python -m pytest -q tests`.

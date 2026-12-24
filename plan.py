@@ -263,6 +263,7 @@ def main():
         stop = loop._over_budget(cfg)
         if stop:
             raise ValueError(stop)
+        os.environ[loop.usage.TASK] = os.path.join(folder, name, "PLAN.md")      # planning counts towards the plan
         plan = make(cfg, repo, goal)
         target = write(folder, name, plan, goal, "todo" if a.go else "planned")
     except (OSError, ValueError, RuntimeError) as exc:

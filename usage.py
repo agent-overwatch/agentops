@@ -9,6 +9,7 @@ hand) and models.json (OpenRouter `prices`, [input, output]); nothing fetches th
 """
 import argparse
 import datetime as dt
+import functools
 import json
 import os
 import re
@@ -21,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PATH = os.path.join(HERE, "logs", "usage.jsonl")
 PRICES = os.path.join(HERE, "prices.json")
 MODELS = os.path.join(HERE, "models.json")
+TASK = "AGENTOPS_TASK"     # the task file (or PLAN.md) every call in this process and the ones it starts is made for
 PREFIXES = ("openrouter/", "github-copilot/", "anthropic/")
 _TABLES = {}     # (price path, models path, mtimes) -> {name: {input, output, cache_read, cache_write}}
 
@@ -91,16 +93,23 @@ def price(model, tokens):
         return None
 
 
-def record(role, model, harness, input=0, output=0, cache_read=0, cache_write=0,
+def cache_writes(tokens):
+    """Claude's cache writes, split by how long they are kept: an hour costs more than five minutes."""
+    hour = (tokens.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0
+    return {"cache_write": max((tokens.get("cache_creation_input_tokens") or 0) - hour, 0), "cache_write_1h": hour}
+
+
+def record(role, model, harness, input=0, output=0, cache_read=0, cache_write=0, cache_write_1h=0,
            reported_cost=None, session=None, task=None, run=None):
     """Appends one line to logs/usage.jsonl. Never raises: a write error goes to stderr and the call goes on."""
     try:
         line = {"ts": time.time(), "role": role, "model": model, "harness": harness,
                 "input": int(input or 0), "output": int(output or 0),
                 "cache_read": int(cache_read or 0), "cache_write": int(cache_write or 0),
+                "cache_write_1h": int(cache_write_1h or 0),
                 "reported_cost": None if reported_cost is None else float(reported_cost),
                 "session": session if session is not None else taskfile.session_id(),
-                "task": task, "run": run}
+                "task": os.environ.get(TASK) or task, "run": run}
         os.makedirs(os.path.dirname(PATH), exist_ok=True)
         with open(PATH, "a", encoding="utf-8") as f:
             f.write(json.dumps(line) + "\n")
@@ -149,8 +158,38 @@ def planner(tasks):
                         "ts": entry.get("ts") or last, "reported_cost": None,
                         "input": tokens.get("input") or 0, "output": tokens.get("output") or 0,
                         "cache_read": tokens.get("cache_read") or 0,
-                        "cache_write": tokens.get("cache_write") or 0})
+                        "cache_write": tokens.get("cache_write") or 0,
+                        "cache_write_1h": tokens.get("cache_write_1h") or 0})
     return out
+
+
+@functools.lru_cache(maxsize=4096)
+def task_key(path):
+    """One spelling per task file: Windows writes the same path in several ways."""
+    return os.path.normcase(os.path.realpath(path)) if path else ""
+
+
+def _name(path, by):
+    """The name of a record's task (or its plan: the folder that holds a PLAN.md), "" for a call that has none."""
+    if not path or task_key(path).startswith(task_key(os.path.join(HERE, "templates"))):
+        return ""                # older records name the reviewer's own instructions instead of the task
+    folder, file = os.path.split(os.path.realpath(path))
+    if by == "plan":
+        return os.path.basename(folder) if os.path.isfile(os.path.join(folder, "PLAN.md")) else ""
+    return f"{os.path.basename(folder)}/{file.removesuffix('.md')}"
+
+
+def _estimate(row):
+    """The list price of a row or total. A model without a price is named as missing, not counted as nothing."""
+    missing = len(row["unpriced"])
+    if missing and not row["list"]:
+        return "no price"
+    return f"${row['list']:.4f}" + (f" + {missing} model{'s' * (missing > 1)} without a price" if missing else "")
+
+
+def spent(records):
+    """The total row for these records."""
+    return totals(group(records))
 
 
 def _is_plan(model, harness):
@@ -159,19 +198,23 @@ def _is_plan(model, harness):
 
 
 def group(records, by="role"):
-    """One row per role and model (or per model / session), with token sums, money paid and the list price."""
+    """One row per role and model (or per model, session, task or plan), with token sums, money paid and the list price."""
     rows = {}
     for r in records:
         if by == "model":
             key = (str(r.get("model") or ""),)
+        elif by in ("task", "plan"):
+            key = (task_key(r.get("task")) if by == "task" else task_key(os.path.dirname(r.get("task") or "")),
+                   ) if _name(r.get("task"), by) else ("",)
         elif by == "session":
             key = (str(r.get("session") or ""), str(r.get("role") or ""), str(r.get("model") or ""))
         else:
             key = (str(r.get("role") or ""), str(r.get("model") or ""))
         row = rows.setdefault(key, {"role": str(r.get("role") or ""), "model": str(r.get("model") or ""),
-                                    "session": str(r.get("session") or ""), "calls": 0, "input": 0, "output": 0,
+                                    "session": str(r.get("session") or ""),
+                                    "name": _name(r.get("task"), by) if by in ("task", "plan") else "", "calls": 0, "input": 0, "output": 0,
                                     "cache_read": 0, "cache_write": 0, "paid": 0.0, "paid_known": False,
-                                    "list": 0.0, "priced": True, "plan": False})
+                                    "list": 0.0, "unpriced": [], "plan": False})
         row["calls"] += 1
         for kind in ("input", "output", "cache_read"):
             row[kind] += int(r.get(kind) or 0)
@@ -182,33 +225,35 @@ def group(records, by="role"):
         if _is_plan(r.get("model"), r.get("harness")):
             row["plan"] = True
         estimate = price(r.get("model"), r)
-        if estimate is None:
-            row["priced"] = False
-        else:
+        if estimate is not None:
             row["list"] += estimate
+        elif _base(r.get("model")) not in row["unpriced"] and any(
+                r.get(k) for k in ("input", "output", "cache_read", "cache_write", "cache_write_1h")):
+            row["unpriced"].append(_base(r.get("model")))
     for row in rows.values():
         row["paid_label"] = (f"${row['paid']:.4f}" if row["paid_known"]
                              else "plan" if row["plan"] else "")
-        row["list_label"] = ("no price" if not row["priced"] else f"${row['list']:.4f}"
-                             + (" (what the API would charge; not a bill)" if row["plan"] else ""))
-    return sorted(rows.values(), key=lambda r: (r["role"], r["model"], r["session"]))
+        row["list_label"] = _estimate(row)
+        if row["plan"] and row["list_label"] != "no price":
+            row["list_label"] += " (what the API would charge; not a bill)"
+    return sorted(rows.values(), key=lambda r: (r["name"], r["role"], r["model"], r["session"]))
 
 
 def totals(rows):
     """The total row for already grouped rows, with the same labels as a row."""
     total = {"role": "", "model": "", "session": "", "calls": 0, "input": 0, "output": 0, "cache_read": 0,
-             "cache_write": 0, "paid": 0.0, "paid_known": False, "list": 0.0, "priced": True, "plan": False}
+             "cache_write": 0, "paid": 0.0, "paid_known": False, "list": 0.0, "unpriced": [], "plan": False}
     for row in rows:
         for kind in ("calls", "input", "output", "cache_read", "cache_write"):
             total[kind] += row[kind]
         total["paid"] += row["paid"]
         total["paid_known"] = total["paid_known"] or row["paid_known"]
         total["plan"] = total["plan"] or row["plan"]
-        total["priced"] = total["priced"] and row["priced"]
+        total["unpriced"] = sorted({*total["unpriced"], *row["unpriced"]})
         total["list"] += row["list"]
     total["paid_label"] = (f"${total['paid']:.4f}" + (" + plan" if total["plan"] else "")
                            if total["paid_known"] else "plan" if total["plan"] else "")
-    total["list_label"] = ("" if not rows else "no price" if not total["priced"] else f"${total['list']:.4f}")
+    total["list_label"] = _estimate(total) if rows else ""
     return total
 
 
@@ -225,12 +270,12 @@ def _count(number):
 def table(rows, by="role"):
     """The same table the dashboard shows, as plain text."""
     head = (["Role", "Model"] if by == "role" else ["Model"] if by == "model"
-            else ["Session", "Role", "Model"]) + ["Calls", "Input", "Output", "Cache read", "Cache write",
+            else [by.capitalize()] if by in ("task", "plan") else ["Session", "Role", "Model"]) + ["Calls", "Input", "Output", "Cache read", "Cache write",
                                                  "Paid", "List price"]
     body = []
     for row in rows:
         first = [row["role"], row["model"]] if by == "role" else [row["model"]] if by == "model" \
-            else [row["session"], row["role"], row["model"]]
+            else [row["name"] or f"(no {by})"] if by in ("task", "plan") else [row["session"], row["role"], row["model"]]
         body.append(first + [_count(row["calls"]), _count(row["input"]), _count(row["output"]),
                              _count(row["cache_read"]), _count(row["cache_write"]),
                              row["paid_label"], row["list_label"]])
@@ -262,7 +307,7 @@ def main():
             stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Tokens and list prices per role and model")
     ap.add_argument("--days", type=int, default=1)
-    ap.add_argument("--by", choices=("role", "model", "session"), default="role")
+    ap.add_argument("--by", choices=("role", "model", "session", "task", "plan"), default="role")
     a = ap.parse_args()
     records = read() + planner(_planner_tasks(a.days))
     print(table(group(within(records, a.days), a.by), a.by))
