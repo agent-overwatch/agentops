@@ -34,6 +34,15 @@ def mark_ready(worktree, task, verdict):
                    "verdict": verdict, "work_item": item}, f)
 
 
+def waiting(worktree):
+    """True for a branch marked ready whose pull request was not opened from here yet."""
+    try:
+        with open(_marker(worktree), encoding="utf-8") as f:
+            return not json.load(f).get("pull_request")
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def _run(cwd, *cmd):
     r = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                        errors="replace", timeout=300)
@@ -66,9 +75,14 @@ def open_pr(worktree):
     if not repo:
         raise RuntimeError("origin is neither GitHub nor Azure DevOps")
     _run(worktree, "git", "push", "origin", f"refs/heads/{branch}:refs/heads/{branch}")
-    if repo.host == "github":
-        return _github(worktree, repo, branch, target, ready)
-    return _azure(repo, branch, target, ready)
+    url = (_github(worktree, repo, branch, target, ready) if repo.host == "github"
+           else _azure(repo, branch, target, ready))
+    try:
+        with open(_marker(worktree), "w", encoding="utf-8") as f:
+            json.dump(dict(ready, pull_request=url), f)          # so the dashboard stops asking for it
+    except OSError as exc:
+        print(f"open_pr: {exc}", file=sys.stderr)
+    return url
 
 
 def _github(worktree, repo, branch, target, ready):

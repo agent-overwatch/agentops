@@ -1,8 +1,10 @@
 """The dashboard reads two log formats it doesn't control; these fail when the parsing drifts."""
+import gzip
 import http.client
 import http.server
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -678,3 +680,86 @@ def test_fix_notes_start_a_worker(tmp_path, monkeypatch):
     assert env["AGENTOPS_SESSION_ID"] == ""
     assert dashboard.act("fix", "old", notes="again") == (True, "started")   # done can take notes too
     assert len(started) == 2
+
+
+def test_suggested_answers_are_read_from_the_report(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    rid = blocked_report(tmp_path)
+    assert dashboard.blocked_tasks()[0]["options"] == []
+    with open(tmp_path / "logs" / f"{rid}.md", "a", encoding="utf-8") as f:
+        f.write("OPTION: Use tabs.\n- OPTION: Use a sidebar.\nOPTION: Use tabs.\n")
+    assert dashboard.blocked_tasks()[0]["options"] == ["Use tabs.", "Use a sidebar."]
+
+
+def test_loop_reports_date_the_waiting(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    now = dashboard.time.time()
+    for name, status, age in (("loop-b-20261216-120000", "ready", 60), ("loop-a-20261216-110000", "blocked", 600),
+                              ("loop-old-20261210-110000", "ready", 90 * 3600)):
+        blocked_report(tmp_path, name, status=status)
+        os.utime(tmp_path / "logs" / f"{name}.md", (now - age, now - age))
+    got = dashboard.loop_reports()
+    assert [(r["status"], r["worktree"]) for r in got] == [("blocked", str(tmp_path / "wt")), ("ready", str(tmp_path / "wt"))]
+
+
+def test_state_puts_a_running_worker_on_the_timeline(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    monkeypatch.setattr(claude_code, "CLAUDE", str(tmp_path / "claude"))
+    monkeypatch.setattr(dashboard.opencode, "sessions", lambda *a: {})
+    write(str(tmp_path / "logs" / "run.jsonl"), start_event(tmp_path / "wt"))
+    line = dashboard.read_state(24)["timeline"]
+    assert line["agent_count"] == 1 and [r["live"] for r in line["working"]] == [True] and line["needs"] == []
+
+
+def test_the_last_request_of_a_session_is_dated(tmp_path):
+    path = str(tmp_path / "s.jsonl")
+    ask = lambda at, content: {"type": "user", "timestamp": at, "message": {"content": content}}
+    write(path, ask("2026-12-16T10:00:00Z", "Build it"), ask("2026-12-16T11:00:00Z", "Now fix it"),
+          ask("2026-12-16T12:00:00Z", "<system-reminder>not the user</system-reminder>"))
+    hour = lambda: dashboard.dt.datetime.fromtimestamp(claude_code.tail(path)["turn"], dashboard.dt.timezone.utc).hour
+    assert hour() == 11
+    block = [{"type": "text", "text": "And now this"}]       # how the desktop app records what was typed
+    write(path, dict(ask("2026-12-16T13:00:00Z", block), origin={"kind": "human"}),
+          dict(ask("2026-12-16T14:00:00Z", block), isMeta=True), dict(ask("2026-12-16T15:00:00Z", "A summary"), isCompactSummary=True))
+    assert hour() == 13
+
+
+def test_an_opened_pull_request_is_no_longer_waited_for(tmp_path, monkeypatch):
+    marker = tmp_path / "ready.json"
+    monkeypatch.setattr(dashboard.open_pr, "_marker", lambda worktree: str(marker))
+    assert dashboard.open_pr.waiting("wt") is False
+    marker.write_text('{"commit": "abc"}', encoding="utf-8")
+    assert dashboard.open_pr.waiting("wt") is True
+    repo = type("Repo", (), {"host": "github"})()
+    monkeypatch.setattr(dashboard.open_pr.hosts, "git", lambda wt, *a: "abc" if a[-1] == "HEAD" and len(a) == 2 else "factory/x")
+    monkeypatch.setattr(dashboard.open_pr.gate, "changed_files", lambda wt: [])
+    monkeypatch.setattr(dashboard.open_pr.hosts, "base_branch", lambda wt: "origin/main")
+    monkeypatch.setattr(dashboard.open_pr.hosts, "repo_of", lambda wt: repo)
+    monkeypatch.setattr(dashboard.open_pr, "_run", lambda *a: "")
+    monkeypatch.setattr(dashboard.open_pr, "_github", lambda *a: "https://github.com/me/shop/pull/1")
+    assert dashboard.open_pr.open_pr("wt") == "https://github.com/me/shop/pull/1"
+    assert dashboard.open_pr.waiting("wt") is False and dashboard.json.loads(marker.read_text())["commit"] == "abc"
+
+
+def test_page_asks_no_other_site_for_anything():
+    assert not re.search(r"(?:src|href)=\"https?:|url\(|@import", dashboard.PAGE)
+
+
+def test_answers_are_compressed_for_a_browser_that_can_unpack_them(monkeypatch):
+    monkeypatch.setattr(dashboard, "state", lambda: {"tasks": ["x" * 5000]})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
+    monkeypatch.setattr(dashboard, "PORT", server.server_port)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def get(headers):
+        c = http.client.HTTPConnection("127.0.0.1", server.server_port)
+        c.request("GET", "/api/state", headers=headers)
+        r = c.getresponse()
+        return r.getheader("Content-Encoding"), r.read()
+
+    try:
+        kind, body = get({"Accept-Encoding": "gzip, deflate"})
+        assert kind == "gzip" and len(body) < 500 and json.loads(gzip.decompress(body))["tasks"] == ["x" * 5000]
+        assert get({}) == (None, json.dumps({"tasks": ["x" * 5000]}).encode())
+    finally:
+        server.shutdown()

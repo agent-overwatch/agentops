@@ -76,10 +76,10 @@ It picks up todo files, runs the loop for each coding task and `ask.py` for each
 back into the file, with the report in `result`. Files that say `planned`, `done`, `blocked` or `cancelled`, or have no
 `status`, are left alone. Set one back to `todo` to retry: it goes on in the worktree it had. Two coding tasks that may
 change the same files do not run at once. `Ctrl+C` stops the watcher and blocks its children as `stopped`. Add
-`python loop.py --watch` to autostart next to the dashboard, or start it by hand. The dashboard's Tasks panel shows
+`python loop.py --watch` to autostart next to the dashboard, or start it by hand. The dashboard's All tasks page shows
 the files by status, and starts plans.
 
-The final reviewer puts decisions it needs from you (design, scope) on `QUESTION:` lines. To go on after a block:
+The final reviewer puts decisions it needs from you (design, scope) on `QUESTION:` lines, with suggested answers on `OPTION:` lines. To go on after a block:
 `python loop.py --repo ... --task ... --resume --notes answer.md` reuses the task's worktree and branch and gives the
 worker your notes first; the rest of the loop runs as usual. The dashboard does this for you (below).
 
@@ -115,7 +115,7 @@ Every model call is recorded in `logs/usage.jsonl` with its role (`planner`, `co
 diagnosis of a blocked task, `learner`, a task type such as `investigation`, or the name of a reviewer of your own), its model and its input, output and cache tokens. The
 sessions you talk to are read from their own transcripts and also count as `planner`, their
 sub-agents as `planner-helper`. The
-dashboard's Usage panel and `python usage.py --days 7 [--by role|model|session|task|plan]` show what each used, what was
+dashboard's Spending page and `python usage.py --days 7 [--by role|model|session|task|plan]` show what each used, what was
 actually paid and the list-price estimate. The dashboard shows the same per session, agent, task and plan; a task's
 total covers its coding, reviews and final verdict, and a plan's also the planning. Prices are USD per 1M tokens: Claude models in `prices.json`
 (with their `cache_read`, `cache_write` and one-hour `cache_write_1h` prices), OpenRouter models in `models.json` under `prices`. Nothing fetches
