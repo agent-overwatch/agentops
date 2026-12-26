@@ -2,6 +2,7 @@
 python dashboard.py [port]  ->  http://127.0.0.1:8777"""
 import datetime as dt
 import glob
+import gzip
 import http.server
 import json
 import os
@@ -18,6 +19,7 @@ import hosts
 import mcp_tools
 import open_pr
 import plan
+import timeline
 import usage
 from adapters import claude_code, opencode
 from adapters.claude_code import TAILS, your_move
@@ -158,9 +160,25 @@ def blocked_tasks(hours=72):
         questions = re.findall(r"^[\s>*-]*QUESTION:\**\s*(.+)$", text, re.M)
         out.append({"id": rid, "title": title, "message": message.group(1).strip()[:6000],
                     "questions": list(dict.fromkeys(q.strip() for q in questions))[:10],
+                    "options": list(dict.fromkeys(o.strip() for o in re.findall(
+                        r"^[\s>*-]*OPTION:\**\s*(.+)$", text, re.M)))[:4],
                     "repo": fields["repo"], "task": fields["task"], "worktree": fields["worktree"],
                     "when": os.path.getmtime(path)})
     return sorted(out, key=lambda b: b["when"], reverse=True)
+
+
+def loop_reports(hours=72):
+    """When each recent loop ended and how, oldest first: from then on a blocked or ready task waits for the user."""
+    out = []
+    for path in glob.glob(os.path.join(HERE, "logs", "loop-*.md")):
+        when = os.path.getmtime(path)
+        if time.time() - when > hours * 3600:
+            continue
+        with open(path, encoding="utf-8", errors="replace") as f:
+            fields = dict(re.findall(r"^- (status|worktree): `?\**(.*?)\**`?$", f.read(), re.M))
+        if fields.get("worktree"):
+            out.append({"worktree": fields["worktree"], "status": fields.get("status", ""), "when": when})
+    return sorted(out, key=lambda r: r["when"])
 
 
 def action_summary(say):
@@ -381,6 +399,8 @@ def taskfiles(repos, records=()):
         out.append({"repo": repo, "name": name, "spent": usage.spent(by_task.get(key, [])), "plan_spent": plans.get(folder),
                     "title": task["title"], "type": task["type"], "after": task["after"], "status": task["status"], "from": task["from"],
                     "reason": task["reason"], "result": task["result"] if _inside_logs(task["result"]) else "",
+                    "path": path, "pull_request": task["pull_request"],
+                    "plan": os.path.basename(folder) if folder in plans else "",
                     "mtime": when})         # the page groups "done today" by it
     return out
 
@@ -481,7 +501,7 @@ def read_state(hours):
             "role": "Reviews" if is_review(run) else "Helpers" if run.get("answer") else "Coding", "kind": run["kind"],
             "title": run["title"],
             "model": " \u2192 ".join(m["name"] for m in run["models"]), "state": what, "start": run["start"],
-            "seconds": seconds, "tools": run["tools"], "usage": f"${run['cost']:.4f}",
+            "end": now if live else max(st.st_mtime, run["start"]), "seconds": seconds, "tools": run["tools"], "usage": f"${run['cost']:.4f}",
             "spent": usage.spent(by_run.get(run["id"], [])), "task_file": task_file,
             "worktree": run["worktree"],
             "task": os.path.basename(task_file)[:-3] if task_file.endswith(".md") else "",
@@ -490,13 +510,15 @@ def read_state(hours):
             "handed": "folder " + re.split(r"[\\/]", run["worktree"])[-1], "returned": run["said"] if not live else "",
             "events": run["events"], "skills": run["skills"], "given": run["given"], "opened": run["opened"], "id": run["id"], "report": readable(run["report"]),
             "can_stop": live and bool(run.get("pid")), "can_rerun": can_rerun(run, what),
-            "can_pr": not task["prs"] and os.path.isfile(open_pr._marker(run["worktree"])),
+            "can_pr": not task["prs"] and open_pr.waiting(run["worktree"]),
             "can_fix": can_fix(run, what)})
     for key, task in tasks.items():
         task["agents"].sort(key=lambda a: a["start"])
         busy = sum(a["state"] in ("working", *LIVE_STAGES) for a in task["agents"])
         t = task.pop("transcript")
         task["busy"] = busy
+        task["start"] = t and t["start"]
+        task["turn"] = t and (t.get("turn") or t["start"])       # OpenCode sessions do not date the last request
         task["kinds"] = sorted({a["kind"] for a in task["agents"] if a.get("kind")})   # Claude subagents have none
         task["handovers"] = handovers(task.pop("runs"), task.pop("edits"))
         task["usage_total"] = usage.spent([r for r in all_usage if r.get("session") == key]      # else: its workers' runs
@@ -537,415 +559,15 @@ def read_state(hours):
         mcp = mcp_tools.view(cfg)
     except Exception as e:              # noqa: BLE001 - a broken settings file must not blank the board
         repos, settings_error, mcp, types = {}, str(e), [], ["development"]
-    return {"tasks": [dict(v, id=k) for k, v in order], "today": spent, "budget": BUDGET, "workers": workers,
-            "claude": claude, "usage": panels, "mcp": mcp, "blocked": blocked_tasks(), "taskfiles": taskfiles(repos, all_usage),
+    listed, blocked, files = [dict(v, id=k) for k, v in order], blocked_tasks(), taskfiles(repos, all_usage)
+    return {"tasks": listed, "today": spent, "budget": BUDGET, "workers": workers,
+            "claude": claude, "usage": panels, "mcp": mcp, "blocked": blocked, "taskfiles": files,
+            "timeline": timeline.build(listed, files, blocked, loop_reports(), now),
             "settings_error": settings_error, "repos": list(repos or {}), "types": types}
 
 
-PAGE = r"""<!doctype html><meta charset="utf-8"><title>agentops</title><meta name="viewport" content="width=device-width">
-<style>
-body{font:14px system-ui;margin:20px auto;max-width:1200px;padding:0 16px;background:#0f1216;color:#e6e6e6}
-h1{font-size:18px}h2{font-size:14px;margin:18px 0 8px}.dim{color:#8b949e}
-details{margin:0 0 14px;border:1px solid #262d35;border-radius:12px;background:#141820}
-summary{cursor:pointer;padding:12px 16px;font-weight:600}
-.line{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:14px;align-items:center}
-.card{border:1px solid #262d35;border-radius:10px;background:#141820;padding:10px 14px;margin-bottom:8px;cursor:pointer}
-.card:hover{border-color:#4a5560}.card.urgent{border:2px solid #f2a623;background:#2b2314}
-.names{display:flex;justify-content:space-between;font-size:12px;color:#8b949e}
-.track{display:flex;align-items:center}.dot{flex:none;width:12px;height:12px;border-radius:50%;border:2px solid #4a5560}
-.rail{flex:1;height:2px;background:#333c46}.done{background:#8b949e;border-color:#8b949e}
-.dot.now{width:20px;height:20px;border:0}.coding,.answering,.planning{background:#4c8dff}.reviewing{background:#a78bfa}
-.checks{background:#2fbf9b}.failed{background:#e05d5d}.pr{background:#3fa55f}.idle{background:#8b949e}
-.waiting{background:#f2a623}.dot.now.coding,.dot.now.reviewing,.dot.now.checks{animation:pulse 1.4s ease-in-out infinite}
-@keyframes pulse{50%{opacity:.45}}
-.chip{display:inline-block;border:1px solid #333c46;border-radius:6px;padding:0 6px;margin-right:6px;font-size:11px;
-color:#b8c0c8;background:none;cursor:pointer}
-a{color:#4c8dff;margin-right:10px}.doing{margin-top:2px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.box{border:1px solid #333c46;border-radius:10px;background:#1b2028;padding:10px 12px;margin-bottom:8px}
-.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;align-items:start}
-.col h3{font-size:13px;margin:12px 0 6px}.agent{cursor:pointer;font-size:13px}.agent.live{border-color:#4c8dff}
-.tag{display:inline-block;padding:0 8px;border-radius:9px;background:#2c333b;font-size:11px;margin-left:6px}
-.live .tag{background:#1f4a8a}.tag.passed,.tag.done{background:#1d5c36}.tag.failed,.tag.checksfailed,.tag.stopped{background:#7a2a2a}
-.kind{display:inline-block;border:1px solid;border-radius:5px;padding:0 6px;margin-right:6px;font-size:11px;font-weight:700;
-letter-spacing:.04em;background:none;cursor:pointer}
-.kind.development{color:#4c8dff}.kind.investigation{color:#2fbf9b}.kind.support{color:#f2a623}.kind.learning{color:#c4b8ff}
-.kind.unknown,.kind.other{color:#8b949e}.kind.on{background:#2c333b}
-.skill{display:inline-block;border:1px solid #4a4270;color:#c4b8ff;border-radius:6px;padding:0 6px;margin:2px 4px 0 0}
-.ask{white-space:pre-wrap;word-break:break-word}
-.small{font-size:12px;color:#8b949e;margin-top:3px;word-break:break-word}
-pre{font-size:11px;white-space:pre-wrap;word-break:break-all;color:#b8c0c8;margin:6px 0 0;max-height:320px;overflow:auto}
-.noted{cursor:help;text-decoration:underline dotted #8b949e}
-#tip{position:fixed;z-index:9;max-width:min(640px,90vw);max-height:45vh;overflow:auto;white-space:pre-wrap;
-word-break:break-word;font-size:12px;padding:10px 12px;background:#1b2028;border:1px solid #4a5560;border-radius:8px}
-button{margin:6px 6px 0 0;background:#2c333b;color:#e6e6e6;border:1px solid #4a5560;border-radius:6px;cursor:pointer}
-.past{margin-top:14px;overflow-x:auto}.past table{margin:6px 0 0}
-table{border-collapse:collapse;margin:0 16px 12px;font-size:13px}td,th{padding:3px 18px 3px 0;text-align:left}
-.near{color:#f2a623}.over{color:#ff6b6b;font-weight:700}
-.branches{display:block;width:100%;overflow:visible;font:11px system-ui}
-.graph{position:relative}.graph svg{position:absolute;left:0;top:0}
-.blabel{position:absolute;font-size:11px;line-height:13px;white-space:nowrap;color:#b8c0c8}
-.blabel.name{left:calc(25% + 6px);width:calc(25% - 12px);overflow:hidden;text-overflow:ellipsis}
-.blabel.said{left:calc(50% + 10px);right:0;display:flex;gap:6px}
-.blabel.said span{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
-.blabel.said i{flex:none;font-style:normal;color:#6e7781}
-.answer{border:2px solid #f2a623;background:#2b2314}.answer textarea{width:100%;box-sizing:border-box;min-height:70px;
-margin-top:8px;background:#0f1216;color:#e6e6e6;border:1px solid #4a5560;border-radius:6px;font:13px system-ui}
-#newtask input,#newtask select{background:#0f1216;color:#e6e6e6;border:1px solid #4a5560;border-radius:6px;
-font:13px system-ui;margin:4px 6px 0 0;padding:2px 6px}
-#newtask textarea{width:100%;box-sizing:border-box;min-height:60px;margin-top:8px;background:#0f1216;color:#e6e6e6;
-border:1px solid #4a5560;border-radius:6px;font:13px system-ui}
-.answer ul{margin:6px 0;padding-left:20px}
-.breathe{animation:breathe 2s ease-in-out infinite}@keyframes breathe{50%{opacity:.3}}
-@media (prefers-reduced-motion:reduce){.breathe,.dot.now{animation:none!important}}
-</style><h1>agentops <span id="sum" class="dim"></span></h1><div id="settings" class="over"></div><div id="usage"></div><div id="newtask"></div><div id="tasks"></div><div id="tools"></div><div id="board"></div><div id="tip" hidden></div>
-<script>
-const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const LIVE = ['working','coding','answering','reviewing','checks','handing over'];
-const STAGES = ['Plan', 'Code', 'Review', 'Checks', 'PR'];
-const dur = s => s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm ' + s % 60 + 's' : Math.floor(s / 3600) + 'h';
-const open = new Map(), shown = new Map(), logs = {};   // shown: card key -> agent id
-let filter = null, kindFilter = null, showIdle = false, last = '';
-const drafts = {};   // answers being typed survive the redraws
-const KINDS = {development: 'DEV', investigation: 'INVESTIGATE', support: 'SUPPORT', learning: 'LEARN', unknown: 'UNKNOWN'};
-const kindBadge = (kind, tag = 'span') => !kind ? '' :
-  `<${tag} class="kind ${esc(kind in KINDS ? kind : 'other')} ${kind === kindFilter ? 'on' : ''}"${
-  tag === 'button' ? ` data-kind="${esc(kind)}" title="Show only this kind of work"` : ''}>${esc(KINDS[kind] || String(kind).toUpperCase())}</${tag}>`;
-const skills = list => `<div class="small">skills: ${list === null ? 'not recorded' : list.length ?
-  list.map(s => `<span class="skill">${esc(s)}</span>`).join('') : 'none loaded'}</div>`;
-const used = a => !(a.given || []).length ? '' : `<div class="small">given: ${a.given.map(esc).join(', ')}${
-  a.given.some(g => g.startsWith('knowledge base ')) ?
-  '<br>opened: ' + (a.opened.length ? a.opened.map(esc).join(', ') : 'no documents from the knowledge base') : ''}</div>`;
-function box(a, key) {
-  const live = LIVE.includes(a.state);
-  return `<div class="box agent ${live ? 'live' : ''}" data-key="${esc(key)}" data-id="${esc(a.id)}">${kindBadge(a.kind)}<b>${esc(a.title)}</b>
-    <span class="tag ${a.state.replace(' ', '')}">${esc(a.state)}</span>
-    <div class="small">${esc(a.model)} - ${dur(a.seconds)} - ${a.tools} tool calls - ${tokens(a.spent) || esc(a.usage)}</div>
-    ${skills(a.skills)}${used(a)}
-    ${a.handed ? `<div class="small">&#8595; handed: ${esc(a.handed.slice(0, 90))}</div>` : ''}
-    ${a.returned ? `<div class="small">&#8593; returned: ${esc(a.returned.slice(0, 110))}</div>` : ''}
-    ${live && a.events.length ? `<div class="small">now: ${esc(a.events.at(-1).slice(0, 90))}</div>` : ''}
-    ${a.can_stop ? `<button data-act="stop" data-id="${esc(a.id)}">Stop</button>` : ''}
-    ${a.can_rerun ? `<button data-act="rerun" data-id="${esc(a.id)}">Re-run</button>` : ''}
-    ${a.can_pr ? `<button data-act="open_pr" data-id="${esc(a.id)}">Open PR</button>` : ''}
-    ${shown.has(key) ? `<pre data-log="${esc(key)}">${(logs[a.id] || a.events).map(esc).join('\n')}</pre>` : ''}</div>`;
-}
-function column(t, name) {
-  const all = t.agents.filter(a => a.role === name);
-  const live = all.filter(a => LIVE.includes(a.state)), rest = all.filter(a => !LIVE.includes(a.state));
-  const list = live.concat(rest.slice(-4).reverse()), hidden = all.length - list.length;
-  if (!all.length) return '';
-  return `<div class="col"><h3>${name} (${all.length})</h3>` +
-    list.map(a => box(a, t.id + a.title + a.start)).join('') +
-    (hidden ? `<div class="small">+ ${hidden} earlier</div>` : '') + '</div>';
-}
-const k = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : n;
-const tokens = u => !u || !u.calls ? '' :
-  `${k(u.input)} in / ${k(u.output)} out / ${k(u.cache_read)} cache read / ${k(u.cache_write)} cache write` +
-  ` \u00b7 list ${esc(u.list_label || 'no price')}`;
-const sessusage = t => tokens(t.usage_total) && ' \u00b7 ' + tokens(t.usage_total);
-// short, for a lane: the list price, with a + when a model in it has no price
-const price = l => !l.spent || !l.spent.calls ? `$${l.cost.toFixed(2)}` : l.spent.list_label === 'no price' ? 'no price' :
-  `$${l.spent.list.toFixed(2)}${l.spent.unpriced.length ? '+' : ''}`;
-let period = 'today';
-function money(d) {
-  const share = d.today / d.budget, cls = share >= 1 ? 'over' : share >= 0.8 ? 'near' : 'dim';
-  const panel = d.usage[period] || {rows: [], total: {}};
-  const cells = r => `<tr><td>${esc(r.role)}</td><td>${esc(r.model)}</td><td>${r.calls}</td>` +
-    `<td>${k(r.input)}</td><td>${k(r.output)}</td><td>${k(r.cache_read)}</td><td>${k(r.cache_write)}</td>` +
-    `<td>${esc(r.paid_label || '')}</td><td>${esc(r.list_label || '')}</td></tr>`;
-  const total = panel.total || {};
-  const isOpen = open.get('usage') ?? false;
-  const buttons = [['today', 'Today'], ['7', '7 days'], ['30', '30 days']].map(([key, label]) =>
-    `<button class="chip" data-period="${key}" style="${period === key ? 'border-color:#4c8dff;color:#fff' : ''}">${label}</button>`).join('');
-  usage.innerHTML = `<details data-id="usage" ${isOpen ? 'open' : ''}><summary>Usage
-    <span class="${cls}">$${d.today.toFixed(2)} of $${d.budget.toFixed(2)} OpenRouter today${share >= 1 ?
-      ' - over budget' : share >= 0.8 ? ' - close to the limit' : ''}</span></summary>
-    <div class="small" style="margin:0 16px 6px">${buttons}</div>
-    <div class="past"><table><tr><th>Role</th><th>Model</th><th>Calls</th><th>Input</th><th>Output</th>
-      <th>Cache read</th><th>Cache write</th><th>Paid</th><th>List price</th></tr>
-      ${panel.rows.map(cells).join('') || '<tr><td colspan="9" class="dim">No model calls in this period.</td></tr>'}
-      ${panel.rows.length ? `<tr><td class="dim">Total</td><td></td><td>${total.calls}</td><td>${k(total.input)}</td>
-        <td>${k(total.output)}</td><td>${k(total.cache_read)}</td><td>${k(total.cache_write)}</td>
-        <td>${esc(total.paid_label || '')}</td><td>${esc(total.list_label || '')}</td></tr>` : ''}</table></div>
-    <div class="small" style="margin:0 16px 10px">List price is what the API would charge; not a bill.</div></details>`;
-}
-function showTools(d) {
-  const list = d.mcp || [], isOpen = open.get('tools') ?? false;
-  const rows = list.map(s => s.error
-    ? `<tr><td>${esc(s.name)}</td><td class="near" colspan="2">${esc(s.error)}</td></tr>`
-    : s.tools.map(t => `<tr><td>${esc(s.name)}</td><td>${t.allowed ? 'allowed' : ''}</td>
-      <td>${esc(t.name)} <span class="dim">${esc(t.description)}</span></td></tr>`).join('')).join('');
-  const count = list.reduce((n, s) => n + s.tools.length, 0);
-  const at = list.map(s => s.at).filter(Boolean).sort().at(-1);
-  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-  document.getElementById('tools').innerHTML = `<details data-id="tools" ${isOpen ? 'open' : ''}><summary>Tools
-    <span class="dim">${plural(list.length, 'server')}, ${plural(count, 'tool')}${list.some(s => s.error) ? ' - some not listed' : ''}${at ? ' - listed ' + esc(at) : ''}</span></summary>
-    <table><tr><th>Server</th><th>Allowed</th><th>Tool</th></tr>${rows || '<tr><td colspan="3" class="dim">No MCP servers registered.</td></tr>'}</table></details>`;
-}
-function tasklist(d) {
-  const groups = {planned: [], running: [], todo: [], blocked: [], done: [], cancelled: []};
-  const today = new Date().toDateString();
-  for (const t of d.taskfiles) {
-    if (t.status === 'done') { if (new Date(t.mtime * 1000).toDateString() === today) groups.done.push(t); }
-    else if (groups[t.status === 'diagnosing' ? 'running' : t.status]) groups[t.status === 'diagnosing' ? 'running' : t.status].push(t);
-  }
-  const plans = new Set(), folder = t => t.repo + '/' + t.name.split('/').slice(0, -1).join('/');
-  const first = t => !plans.has(folder(t)) && plans.add(folder(t));         // one Start button per plan
-  const byPlan = {};
-  for (const t of d.taskfiles) if (t.plan_spent) (byPlan[folder(t)] ??= []).push(t);
-  const ended = t => t.status === 'done' || t.status === 'cancelled';
-  const shownPlans = Object.entries(byPlan).filter(([, ts]) => ts.some(t => !ended(t) || new Date(t.mtime * 1000).toDateString() === today));
-  const planCol = !shownPlans.length ? '' : `<div class="col"><h3>Plans (${shownPlans.length})</h3>` + shownPlans.map(([name, ts]) =>
-    `<div class="box"><b>${esc(name)}</b><div class="small">${ts.filter(t => t.status === 'done').length} of ${ts.length} tasks done</div>
-      <div class="small">${tokens(ts[0].plan_spent) || 'no model calls yet'}</div></div>`).join('') + '</div>';
-  const body = planCol + ['planned', 'running', 'todo', 'blocked', 'done', 'cancelled'].filter(s => groups[s].length).map(s =>
-    `<div class="col"><h3>${s[0].toUpperCase() + s.slice(1)} (${groups[s].length})</h3>` +
-    groups[s].map(t => `<div class="box"><b>${esc(t.title)}</b> <span class="tag ${esc(t.status)}">${esc(t.status)}</span>
-      <div class="small">${t.type === 'development' ? '' : esc(t.type) + ' - '}${esc(t.repo)}/${esc(t.name)}${t.after.length ? ' - after ' + esc(t.after.join(', ')) : ''}${t.from ? ' - from ' + esc(t.from) : ''}</div>
-      ${tokens(t.spent) ? `<div class="small">${tokens(t.spent)}</div>` : ''}
-      ${t.reason ? `<div class="small">${esc(t.reason)}</div>` : ''}
-      ${t.result ? `<div class="small">${esc(t.result)}</div>` : ''}
-      ${t.status === 'blocked' || t.status === 'cancelled' ? `<button data-act="retry" data-id="${esc(t.repo + '/' + t.name)}">Retry</button>` : ''}
-      ${t.status === 'planned' && first(t) ? `<button data-act="start" data-id="${esc(t.repo + '/' + t.name)}">Start plan</button>` : ''}
-      ${t.status === 'todo' || t.status === 'planned' ? `<button data-act="cancel" data-id="${esc(t.repo + '/' + t.name)}">Cancel</button>` : ''}</div>`).join('') + '</div>').join('');
-  return `<details data-id="tasks" ${open.get('tasks') ? 'open' : ''}><summary>Tasks (${d.taskfiles.length})</summary>
-    ${body ? `<div class="cols">${body}</div>` : '<div class="small">No task files.</div>'}</details>`;
-}
-function newTask(d) {
-  if (!d.repos.length) return '';
-  const was = (k, start = '') => esc(drafts['new-' + k] ?? start);      // what was typed outlives a redraw
-  const field = (k, ph, start) => `<input data-field="${k}" data-draft="new-${k}" placeholder="${esc(ph)}" value="${was(k, start)}">`;
-  return `<details data-id="newtask" ${open.get('newtask') ? 'open' : ''}><summary>New task</summary><div class="box">
-    <select data-field="repo" data-draft="new-repo">${d.repos.map(r => `<option ${drafts['new-repo'] === r ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select>
-    ${field('name', 'file name (letters, digits, _ and -)')}
-    ${field('title', 'title')}
-    <select data-field="type" data-draft="new-type">${d.types.map(t => `<option ${drafts['new-type'] === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
-    ${field('allowed', 'development only: files it may change, e.g. dashboard.py, tests/*')}
-    ${field('checks', 'checks, e.g. python -m pytest -q tests | python -m ruff check .')}
-    ${field('tier', 'tier', 'cheap')}
-    <textarea data-field="body" data-draft="new-body" placeholder="instructions for the worker">${was('body')}</textarea>
-    <button data-act="new_task">Create task</button></div></details>`;
-}
-function past(t) {
-  if (!t.handovers.length) return '<div class="small past">No handovers or escalations in this session.</div>';
-  const rows = t.handovers.map(h => `<tr ${h.notes ? `class="noted" data-tip="${esc(h.notes)}"` : ''}><td class="dim">${new Date(h.when * 1000).toLocaleTimeString()}</td>
-    <td>${esc(h.task)}</td><td>${esc(h.what)}</td><td class="dim">${esc(h.why)}</td></tr>`).join('');
-  return `<div class="past"><b>Handovers and escalations</b><table><tr><th>Time</th><th>Task</th>
-    <th>What happened</th><th>Why</th></tr>${rows}</table></div>`;
-}
-const link = (url, label) => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(label)}</a>`;
-const links = t => (t.issue ? link(t.issue.url, 'issue ' + t.issue.label) : '') +
-  t.prs.slice(-3).map(p => link(p.url, 'PR ' + p.label)).join('');
-const busy = t => t.state === 'working' || t.busy > 0;
-const repoOf = t => (t.issue || t.prs.at(-1))?.label.split(/[#!]/)[0] || t.project;   // worktree folders make poor tags
-const tags = t => [...new Set([repoOf(t), t.issue && '#' + t.issue.url.split('/').at(-1)].filter(Boolean))];
-const chips = t => t.kinds.map(kind => kindBadge(kind, 'button')).join('') +
-  (t.id ? `<button class="chip" data-copy="${esc(t.id)}" title="Copy session ID">${esc(t.id.slice(0, 4))}</button>` : '') +
-  (t.harness ? `<span class="chip">${esc(t.harness)}</span>` : '') +
-  tags(t).map(g => `<button class="chip" data-tag="${esc(g)}">${esc(g)}</button>`).join('');
-const ago = t => t ? dur(Math.max(0, Math.round(Date.now() / 1000 - t))) + ' ago' : '';
-function doing(t) {
-  if (t.queue) return t.queue.stage + ' · round ' + t.queue.round;
-  if (t.urgent) return 'Needs you: ' + t.you.replace(/^Answer: /, '');
-  const review = t.agents.filter(a => a.role === 'Reviews' && LIVE.includes(a.state)).at(-1);
-  if (review) {
-    const coder = t.agents.filter(a => a.role === 'Coding' && a.handed === review.handed).at(-1);
-    return `Reviewing ${coder ? '"' + coder.title + '"' : review.title}, ${dur(review.seconds)}`;
-  }
-  return busy(t) ? (t.events.at(-1) || 'Working') : t.you;
-}
-// passed is green; anything still being worked on or fixed breathes yellow
-const look = l => l.state === 'passed' ? ['#3fa55f', 'Passed', ''] : l.state === 'stopped' ? ['#8b949e', 'Stopped', ''] :
-  ['#f2a623', /fail/.test(l.state) ? 'Failed' : l.state[0].toUpperCase() + l.state.slice(1), 'breathe'];
-// parallel workers as a git graph under the main line: each drops from Code and merges back up into Review
-function branches(t) {
-  const CODE = '25%', REVIEW = '50%', y = k => 14 + k * 24;
-  const marks = ['#3fa55f', '#f2a623', '#8b949e'].map(c => `<marker id="up${c.slice(1)}" viewBox="0 0 10 10" refX="9"
-    refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 9L5 1L9 9" transform="rotate(90 5 5)" fill="none"
-    stroke="${c}" stroke-width="2"/></marker>`);
-  const lines = [], labels = [];
-  t.lanes.forEach((l, k) => {
-    const [color, word, cls] = look(l), top = k ? y(k - 1) : 0, at = y(k);
-    const more = price(l) + (l.rounds ? ` \u00b7 ${l.rounds} fix${l.rounds > 1 ? 'es' : ''}` : '');
-    // the task title says what the agent does; a worker's own last line is often only about its last fix
-    const said = l.title || l.summary || l.name;
-    const short = said.length > 60 ? said.slice(0, 59) + '\u2026' : said;
-    const tip = esc(`${l.name}: ${said}${l.summary && l.summary !== said ? '\nlast report: ' + l.summary : ''}\n${l.state} \u00b7 `) + (tokens(l.spent) || `$${l.cost.toFixed(4)}`) + esc(
-                    l.rounds ? ` \u00b7 ${l.rounds} fix round${l.rounds > 1 ? 's' : ''}` : '');
-    const seg = (x1, y1, x2, y2, end = '') =>
-      `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="2"${end}/>`;
-    lines.push(`<g class="${cls}">${seg(CODE, top, CODE, at)}${seg(CODE, at, REVIEW, at)}` +
-      `${seg(REVIEW, at, REVIEW, top + 2, ` marker-end="url(#up${color.slice(1)})"`)}</g>`);
-    labels.push(`<div class="blabel name" style="top:${at - 15}px" title="${tip}">${esc(l.name)}</div>` +
-      `<div class="blabel said" style="top:${at - 15}px" title="${tip}"><b style="color:${color}">${esc(word)}</b>` +
-      `<span>${esc(short)}</span><i>${esc(more)}</i></div>`);
-  });
-  const height = y(t.lanes.length - 1) + 6;
-  return `<div class="graph" style="height:${height}px"><svg class="branches" height="${height}"><defs>${marks.join('')}</defs>` +
-    `${lines.join('')}</svg>${labels.join('')}</div>`;
-}
-function track(t) {
-  return line(t) + (t.pipeline.stage !== null && t.lanes && t.lanes.length ? branches(t) : '');
-}
-function line(t) {
-  const {stage, kind} = t.pipeline;
-  if (stage === null) return `<div class="small">${busy(t) ? 'working' : 'no code work'}</div>`;
-  return '<div class="track">' + STAGES.map((name, i) => (i ? `<span class="rail ${i <= stage ? 'done' : ''}"></span>` : '') +
-    `<span class="dot ${i < stage ? 'done' : i === stage ? 'now ' + (t.urgent ? 'waiting' : kind) : ''}" title="${name}"></span>`).join('') + '</div>';
-}
-const row = t => `<div class="card line ${t.urgent ? 'urgent' : ''}" data-task="${esc(t.id)}">
-  <div style="min-width:0"><b>${esc(t.title)}</b> <span class="small">${ago(t.last)}</span><div>${chips(t)}</div>
-  <div class="doing">${esc(doing(t))}</div><div class="small">${sessusage(t).slice(3)}</div></div><div>${track(t)}</div></div>`;
-function stuck(d) {
-  if (!d.blocked.length) return '';
-  return '<h2>Needs your answer</h2>' + d.blocked.map(b => `<div class="box answer"><b>${esc(b.title)}</b>
-    <span class="small">stopped ${ago(b.when)}</span>
-    ${b.questions.length ? '<ul>' + b.questions.map(q => `<li>${esc(q)}</li>`).join('') + '</ul>' : ''}
-    <details data-id="why-${esc(b.id)}" ${open.get('why-' + b.id) ?? !b.questions.length ? 'open' : ''}>
-      <summary class="small">Why it stopped</summary><div class="ask small">${esc(b.message)}</div></details>
-    <textarea data-draft="${esc(b.id)}" placeholder="Your answer: the worker gets it with the findings above">${esc(drafts[b.id] || '')}</textarea>
-    <button data-act="answer" data-id="${esc(b.id)}">Answer and continue</button></div>`).join('');
-}
-function list(d) {
-  const match = d.tasks.filter(t => (!filter || tags(t).includes(filter)) && (!kindFilter || t.kinds.includes(kindFilter)));
-  const active = match.filter(t => t.urgent || busy(t)).sort((a, b) => b.urgent - a.urgent);
-  const idle = match.filter(t => !t.urgent && !busy(t));
-  const only = [filter, kindFilter && (KINDS[kindFilter] || kindFilter)].filter(Boolean).map(esc).join(' + ');
-  return stuck(d) + (only ? `<div class="small">Only ${only} <button data-tag="">show all</button></div>` : '') +
-    `<div class="line" style="padding:8px 14px 2px"><span class="small">Session</span><div class="names">${STAGES.map(n => `<span>${n}</span>`).join('')}</div></div>` +
-    (active.map(row).join('') || '<div class="small">Nothing is running or waiting on you.</div>') +
-    (idle.length ? `<button id="idle">${showIdle ? 'Hide' : 'Show'} ${idle.length} idle sessions</button>` : '') +
-    (showIdle ? `<div style="margin-top:8px">${idle.map(row).join('')}</div>` : '');
-}
-function full(t) {
-  const reports = t.agents.filter(a => a.role === 'Reviews' && a.report);
-  return `<button id="back">&larr; All sessions</button><h2>${esc(t.title)}</h2><div>${chips(t)}${links(t)}</div>
-    <div class="box line" style="margin-top:10px"><div>${esc(doing(t))}</div><div><div class="names">${STAGES.map(n => `<span>${n}</span>`).join('')}</div>${track(t)}</div></div>
-    ${t.queue ? `<div class="box"><b>Queue · round ${esc(String(t.queue.round))}</b> &nbsp; ${esc(t.queue.stage)}
-      <div class="small">${esc(t.queue.detail)}</div>
-      <details data-id="queue-scope" open><summary>Game plan · scope for this run</summary><ul>${(t.queue.features || []).map(f=>`<li>${esc(f)}</li>`).join('')}</ul></details>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${t.queue.steps.map((s,i) =>
-      `<span class="chip" style="${s===t.queue.stage?'border:1px solid #62d9ae;color:#62d9ae':''}">${i+1}. ${esc(s)}</span>`).join('')}</div></div>` : ''}
-    ${t.action ? `<div class="box" style="border:2px solid #f2a623"><b>What you need to do</b><div class="ask">${esc(t.action.text || t.you)}</div>${t.action.links.map(u => link(u, u)).join('<br>')}</div>` : ''}
-    <div class="box"><b>Session log</b><div class="small">${esc(t.model || '')} - ${t.agents.length} agents - $${t.cost.toFixed(2)} paid - ${k(t.tokens)} tokens out${sessusage(t)}</div>${skills(t.skills)}
-      <pre data-log="session">${(logs[t.id] && logs[t.id].length ? logs[t.id] : t.events).map(esc).join('\n')}</pre></div>
-    ${reports.length ? '<h2>Reviews</h2>' + reports.slice(-4).reverse().map(a => `<div class="box"><b>${esc(a.title)}</b> <span class="small">${esc(a.model)}</span><div class="ask">${esc(a.report)}</div></div>`).join('') : ''}
-    ${fixbox(t)}
-    <div class="cols">${['Coding', 'Reviews', 'Helpers'].map(n => column(t, n)).join('')}</div>${past(t)}`;
-}
-function fixbox(t) {
-  const run = t.agents.filter(a => a.can_fix).at(-1);
-  if (!run) return '';
-  return `<div class="box"><b>Send fix notes</b> <span class="small">${esc(run.title)}</span>
-    <textarea data-draft="fix-${esc(run.id)}" placeholder="What the worker got wrong and must fix">${esc(drafts['fix-' + run.id] || '')}</textarea>
-    <button data-act="fix" data-id="${esc(run.id)}">Send fix notes</button></div>`;
-}
-function render(d) {
-  const scrolled = {};   // a log stays where it was scrolled to; one at the bottom follows new lines
-  document.querySelectorAll('pre[data-log]').forEach(p => {
-    if (p.scrollHeight - p.scrollTop - p.clientHeight > 4) scrolled[p.dataset.log] = p.scrollTop; });
-  money(d);
-  showTools(d);
-  document.getElementById('settings').textContent = d.settings_error || '';
-  document.getElementById('newtask').innerHTML = newTask(d);
-  document.getElementById('tasks').innerHTML = tasklist(d);
-  const chosen = d.tasks.find(t => t.id && (t.id === location.hash.slice(1) || (t.grouped && t.agents.some(a => a.id === location.hash.slice(1)))));
-  sum.textContent = `${d.tasks.filter(busy).length} working, ${d.tasks.filter(t => t.urgent).length} need you${d.blocked.length ? `, ${d.blocked.length} blocked` : ''} - $${d.today.toFixed(3)} OpenRouter today`;
-  board.innerHTML = chosen ? full(chosen) : list(d);
-  const redraw = () => render(JSON.parse(last));
-  document.querySelectorAll('details').forEach(el => el.ontoggle = () => open.set(el.dataset.id, el.open));
-  document.querySelectorAll('[data-period]').forEach(b => b.onclick = () => { period = b.dataset.period; redraw(); });
-  document.querySelectorAll('.card').forEach(el => el.onclick = ev => {
-    if (!ev.target.closest('a, button') && el.dataset.task) location.hash = el.dataset.task; });
-  document.querySelectorAll('[data-tag]').forEach(b => b.onclick = () => {
-    filter = b.dataset.tag || null; if (!filter) kindFilter = null; location.hash = ''; redraw(); });
-  document.querySelectorAll('[data-kind]').forEach(b => b.onclick = ev => {
-    ev.stopPropagation(); kindFilter = kindFilter === b.dataset.kind ? null : b.dataset.kind; location.hash = ''; redraw(); });
-  document.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => navigator.clipboard.writeText(b.dataset.copy));
-  if (document.getElementById('idle')) document.getElementById('idle').onclick = () => { showIdle = !showIdle; redraw(); };
-  if (document.getElementById('back')) document.getElementById('back').onclick = () => { location.hash = ''; };
-  document.querySelectorAll('pre[data-log]').forEach(p => p.scrollTop = scrolled[p.dataset.log] ?? p.scrollHeight);
-  document.querySelectorAll('.agent').forEach(el => el.onclick = async ev => {
-    if (ev.target.closest('pre')) return;              // selecting or scrolling the log must not close it
-    const {key, id} = el.dataset;
-    if (shown.delete(key)) return redraw();
-    shown.set(key, id);
-    await fetchLog(id);
-    redraw();
-  });
-  document.querySelectorAll('[data-draft]').forEach(el => el.oninput = () => drafts[el.dataset.draft] = el.value);
-  document.querySelectorAll('button[data-act]').forEach(b => b.onclick = async ev => {
-    ev.stopPropagation();
-    const {act, id} = b.dataset, body = {};
-    if (act === 'answer') {
-      body.id = id;
-      body.text = (drafts[id] || '').trim();
-      if (!body.text) return alert('Write an answer first.');
-    } else if (act === 'fix') {
-      body.id = id;
-      body.notes = (drafts['fix-' + id] || '').trim();
-      if (!body.notes) return alert('Write the fix notes first.');
-    } else if (act === 'new_task') {
-      const form = b.closest('details');
-      const val = k => form.querySelector(`[data-field="${k}"]`).value.trim();
-      Object.assign(body, {repo: val('repo'), name: val('name'), title: val('title'), allowed: val('allowed'),
-        checks: val('checks'), tier: val('tier'), type: val('type'), body: form.querySelector('[data-field="body"]').value});
-      if (!body.name || !body.title || (body.type === 'development' && !body.allowed)) return alert('Give the task a file name, a title and the files it may change.');
-    } else {
-      body.id = id;
-    }
-    if (!confirm({rerun: 'Run this task again? It edits the same folder and paid models cost money.',
-      answer: 'Send this answer and continue the task? The worker goes on in the same folder and paid models cost money.',
-      retry: 'Queue this task again? It goes on in the same folder if it has one, and paid models cost money.',
-      start: 'Start every task of this plan? The watcher picks them up and paid models cost money.',
-      cancel: 'Cancel this task? The watcher will leave it alone.',
-      open_pr: 'Push the branch and open a pull request?',
-      fix: 'Start a worker with these fix notes? It edits the same folder and paid models cost money.',
-      new_task: 'Create this task? The watcher picks it up and paid models cost money.'}[act]
-      || 'Stop this worker?')) return;
-    const res = await fetch('/api/' + act, {method: 'POST', headers: {'X-Token': '__TOKEN__'}, body: JSON.stringify(body)});
-    if (res.status === 403) return location.reload();      // the board restarted and has a new token
-    const out = await res.json();
-    if (!out.ok) return alert(out.message);
-    if (act === 'answer') delete drafts[id];
-    if (act === 'fix') delete drafts['fix-' + id];
-    if (act === 'new_task') Object.keys(drafts).filter(n => n.startsWith('new-')).forEach(n => delete drafts[n]);
-  });
-}
-async function fetchLog(id) {
-  logs[id] = await (await fetch('/api/log?id=' + encodeURIComponent(id))).json();
-}
-let drawn = '';
-async function tick() {
-  try {
-    const text = await (await fetch('/api/state')).text();
-    await Promise.all([...shown.values(), ...(location.hash ? [location.hash.slice(1)] : [])].map(fetchLog));
-    const now = text + JSON.stringify(logs);
-    // redrawing would close the tooltip being read
-    // nor would it be kind to the answer or task being typed
-    if (now !== drawn && tip.hidden && !document.activeElement?.matches('textarea, input, select')) { drawn = now; last = text; render(JSON.parse(text)); }
-  } catch (e) { sum.textContent = 'dashboard server not reachable'; }
-  setTimeout(tick, 2000);
-}
-// our own popup: a title attribute shows nothing in some embedded browser panes
-onmousemove = ev => {
-  if (ev.target.closest('#tip')) return;             // the pointer is on the popup, so it can be scrolled
-  const row = ev.target.closest('tr.noted');
-  if (!row) return void (tip.hidden = true);
-  if (!tip.hidden && tip.textContent === row.dataset.tip) return;
-  tip.textContent = row.dataset.tip;
-  tip.hidden = false;
-  const r = row.getBoundingClientRect();
-  tip.style.left = Math.min(ev.clientX, innerWidth - tip.offsetWidth - 24) + 'px';
-  tip.style.top = (r.bottom + tip.offsetHeight < innerHeight ? r.bottom : Math.max(0, r.top - tip.offsetHeight)) + 'px';
-};
-onhashchange = async () => {
-  if (location.hash) await fetchLog(location.hash.slice(1));
-  render(JSON.parse(last));
-  scrollTo(0, 0);
-};
-tick();
-</script>"""
+with open(os.path.join(HERE, "dashboard.html"), encoding="utf-8") as _page:
+    PAGE = _page.read()
 
 
 def can_rerun(run, what):
@@ -1213,6 +835,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_error(404)
         self.send_response(200)
         self.send_header("Content-Type", kind)
+        if "gzip" in self.headers.get("Accept-Encoding", ""):        # the page asks every 2 seconds, also over a phone
+            body = gzip.compress(body, 5)
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

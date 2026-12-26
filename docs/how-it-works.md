@@ -97,7 +97,7 @@ What each step guards against:
 | Finish | code | checks that fail on the final state |
 | Final review | `roles.final` (Claude Opus by default) | a change that does not do what the task says |
 
-Every model call is recorded with its role and its tokens in `logs/usage.jsonl`; the dashboard's Usage panel and
+Every model call is recorded with its role and its tokens in `logs/usage.jsonl`; the dashboard's Spending page and
 `python usage.py` total them per role, model, session, task or plan, with what was paid and the list-price estimate.
 
 Every step writes to `logs/`; the dashboard (`python dashboard.py`, http://127.0.0.1:8777) reads those files.

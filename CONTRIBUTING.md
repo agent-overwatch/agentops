@@ -35,7 +35,7 @@ python -m pytest -q tests
 | `harness.py` | How OpenCode, Claude Code and Codex are started, limited and read |
 | `gate.py`, `finish.py` | File, secret and check rules; the commit |
 | `taskfile.py` | Reads and updates task files |
-| `dashboard.py`, `adapters/` | The live view; the adapters read Claude Code and OpenCode sessions |
+| `dashboard.py`, `dashboard.html`, `timeline.py`, `adapters/` | The live view: server, page and the home screen's lines; the adapters read Claude Code and OpenCode sessions |
 | `usage.py`, `prices.json` | Tokens, what was paid and the list price |
 | `hosts.py`, `open_pr.py` | GitHub and Azure DevOps |
 | `config.py`, `models.json`, `extras.py` | Settings; built-in models and tiers; skills and knowledge |

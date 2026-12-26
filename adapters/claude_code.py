@@ -23,7 +23,7 @@ def tail(path):
     t = TAILS.setdefault(path, {"offset": 0, "start": None, "model": None, "title": None, "events": [], "tools": 0,
                                 "out": {}, "in": {}, "cache_read": {}, "cache_write": {}, "cache_write_1h": {}, "when": {}, "stop": None, "say": "",
                                 "asked": "", "prompts": [], "tool": "", "skills": [], "edits": [], "prs": {}, "pending": {},
-                                "issue": None, "cwd": None, "reviewing": False, "coded": False})
+                                "issue": None, "cwd": None, "reviewing": False, "coded": False, "turn": None})
     with open(path, "rb") as f:
         f.seek(t["offset"])
         data = f.read()
@@ -58,6 +58,11 @@ def tail(path):
             t["stop"] = None
             if isinstance(msg.get("content"), str) and not msg["content"].lstrip().startswith("<") and not e.get("isMeta"):
                 t["prompts"] = [*t["prompts"][-49:], msg["content"][:600]]
+                typed = not e.get("isCompactSummary")
+            else:
+                typed = (e.get("origin") or {}).get("kind") == "human" and not e.get("isMeta")   # the desktop app's way
+            if typed and e.get("timestamp"):     # when the user last asked for something
+                t["turn"] = dt.datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00")).timestamp()
             if not t["asked"] and isinstance(msg.get("content"), str):
                 t["asked"] = " ".join(msg["content"].split())[:300]
         if e.get("type") != "assistant" or msg.get("model") == "<synthetic>":

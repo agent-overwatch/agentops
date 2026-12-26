@@ -1,0 +1,530 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>AgentOps</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+/* No web fonts: the page works offline and asks nobody for anything. Bahnschrift comes with Windows. */
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;background:#fff;color:#14213D;
+font:18px/1.4 Bahnschrift,Roboto,system-ui,sans-serif;--edge:clamp(18px,3.2vw,44px)}
+a{color:#24508F}a:hover{color:#14213D}
+button,input,select,textarea{font:inherit;color:inherit}
+:focus-visible{outline:3px solid #6B76F0;outline-offset:2px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 24px;padding:14px var(--edge)}
+header strong{font-size:20px;margin-right:6px}
+nav{display:flex;flex-wrap:wrap;margin-left:-9px}
+nav a{padding:10px 9px;font-size:17px;color:#4A5670;text-decoration:none}
+nav a[aria-current]{color:#14213D;font-weight:600;text-decoration:underline;text-underline-offset:6px}
+#spent{margin-left:auto;color:#4A5670}#spent.near{color:#8A4B00;font-weight:600}#spent.over{color:#B3261E;font-weight:600}
+.new{min-height:44px;box-sizing:border-box;padding:9px 18px;border:1px solid #14213D;border-radius:6px;color:#14213D;
+font-weight:600;text-decoration:none}
+h1{margin:0;padding:14px var(--edge) 24px;font-size:34px;line-height:1.15;font-weight:600;letter-spacing:-.01em;text-wrap:balance}
+#settings{margin:0 var(--edge) 18px;padding:12px 16px;background:#FDECEA;color:#8C1D18;white-space:pre-wrap}
+#board{flex:1;display:flex;flex-direction:column}
+
+/* the timeline */
+.chart{--pad:var(--edge);--name:345px;position:relative;background:#141414;color:#fff;padding:0 var(--pad) 26px;flex:1}
+.chart :focus-visible{outline-color:#A9B0FF;outline-offset:-3px}
+.grid{position:absolute;top:44px;bottom:0;left:calc(var(--pad) + var(--name));right:var(--pad);border-right:4px solid #5661F6}
+.grid i{position:absolute;top:0;bottom:0;width:1px;background:#2C2C36}
+.axis{position:relative;height:44px;margin-left:var(--name);color:#C3C8D4;font-size:16px}
+.axis span,.axis strong{position:absolute;top:12px;transform:translateX(-50%);white-space:nowrap}
+.axis strong{right:0;transform:none;color:#fff;font-weight:600}
+.sec{position:relative;margin:0;padding:18px 0 6px;font-size:20px;line-height:1.3;font-weight:600}
+.axis+.sec{margin-top:-44px;padding-top:9px;width:var(--name)}
+.g{position:relative}
+.g>summary{list-style:none;cursor:pointer}
+.g>summary::-webkit-details-marker{display:none}
+.g>summary,.r{display:grid;grid-template-columns:var(--name) minmax(0,1fr);align-items:center;height:58px}
+.g>summary:hover{background:rgba(255,255,255,.08)}
+.n{display:flex;flex-direction:column;padding:4px 14px 4px 24px;position:relative;line-height:1.28;min-width:0}
+.n b,.n small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.n b{font-weight:600}.n small{font-size:16px;color:#C3C8D4}.n small.you-t{color:#FFB25E}.n small.bad-t{color:#FF9C86}
+.g>summary .n:before{content:"";position:absolute;left:3px;top:12px;width:7px;height:7px;border:solid #C3C8D4;
+border-width:0 2px 2px 0;transform:rotate(-45deg)}
+.g[open]>summary .n:before{transform:rotate(45deg)}
+.t{position:relative;display:block;height:20px}
+.s{position:absolute;top:1px;height:18px;min-width:3px}
+.s.done{background:#419A56}
+.s.wait{background:repeating-linear-gradient(90deg,#FFA23E 0 4px,transparent 4px 8px)}
+.s.run{background:repeating-linear-gradient(90deg,#A898FF 0 4px,transparent 4px 8px);animation:go 1s linear var(--sync,0s) infinite}
+@keyframes go{to{background-position:8px 0}}
+.d{position:absolute;top:0;width:20px;height:20px;box-sizing:border-box;margin-left:-10px;border-radius:50%;border:2px solid #141414}
+.d.start{background:#fff}.d.ok{background:#75F094}.d.bad{background:#FF6F52}.d.you{background:#FFA23E}
+.d.next{border-color:#C3C8D4;background:#141414}
+.chip{position:absolute;top:0;height:20px;margin:0 8px;padding:0 8px 0 10px;background:#141414;white-space:nowrap;
+font-weight:600;font-size:16px;line-height:20px;font-stretch:85%}
+.n em{display:none;font-style:normal}
+.lane>summary .n{padding-left:50px}.lane>summary .n:before{left:29px}
+.fork{position:absolute;width:2px;margin-left:-1px;background:#fff}
+.panel{position:relative;margin:4px calc(var(--pad)*-1) 12px;padding:26px var(--pad) 28px;background:#33425F;display:grid;
+grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:26px 44px;align-items:start}
+.say{display:flex;flex-direction:column;gap:12px;align-items:flex-start;min-width:0}
+.say>*{max-width:100%;box-sizing:border-box}
+.say h2{margin:0;font-size:27px;line-height:1.18;font-weight:600;text-wrap:balance;overflow-wrap:anywhere}
+.say h2.long{font-size:20px;line-height:1.35;text-wrap:wrap}
+.say p,.say ol,.say ul{margin:0;max-width:60ch;overflow-wrap:anywhere}.say ol,.say ul{padding-left:24px}
+.say li small{display:block;font-size:16px;color:#DCE1EC}
+.say label{display:block;width:100%}
+.panel textarea{display:block;width:100%;min-height:84px;box-sizing:border-box;margin-top:6px;padding:10px 12px;background:#141414;
+border:1px solid #C3C8D4;border-radius:6px;color:#fff}
+.panel a,.more a{color:#fff}.links{display:flex;flex-wrap:wrap;gap:4px 22px}.links a,.more a{display:inline-block;padding:10px 0}
+.why>summary{cursor:pointer;padding:10px 0}
+.acts{display:flex;flex-wrap:wrap;gap:10px}
+.b{min-height:46px;padding:8px 18px;border:1px solid #fff;border-radius:6px;background:transparent;color:#fff;font-weight:600;
+cursor:pointer;text-align:left}
+.b.main{background:#fff;color:#14213D}.b:disabled{opacity:.6;cursor:default}
+.steps{--name:172px;background:#141414;padding:8px 24px 8px 0;min-width:0}.steps .r{height:50px}
+.more{position:relative;padding-left:50px}
+.after{position:relative;display:inline-block;margin-top:14px;padding:10px 0 10px 24px;color:#C3C8D4}.after:hover{color:#fff}
+.empty{position:relative;padding:44px 0 20px;max-width:60ch}.empty p{margin:0 0 12px}
+
+/* everything else */
+.page{padding:0 var(--edge) 60px;max-width:1200px}
+.page h2{font-size:22px;line-height:1.3;margin:32px 0 8px;font-weight:600}.page h2:first-child{margin-top:0}
+.page h3{font-size:18px;margin:18px 0 4px}
+.dim{color:#4A5670}.small{font-size:16px;color:#4A5670;overflow-wrap:anywhere}
+.item{padding:14px 0;border-top:1px solid #D5DAE4}.item b{font-weight:600}
+.item.urgent{border-left:6px solid #E07A00;padding-left:14px}
+.doing{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.page button{min-height:40px;margin:6px 8px 0 0;padding:4px 14px;border:1px solid #14213D;border-radius:6px;background:#fff;cursor:pointer}
+.page button.main{background:#14213D;color:#fff;font-weight:600;min-height:46px}
+.page button[aria-pressed=true]{background:#14213D;color:#fff}
+.page button.tag,.page .tag{display:inline-block;min-height:0;margin:4px 8px 0 0;padding:3px 9px;font-size:16px;border:1px solid #B4BCCB;border-radius:4px}
+.kind.on{background:#14213D;color:#fff}
+.ask{white-space:pre-wrap;overflow-wrap:anywhere}
+.note{padding:14px 18px;background:#FFF1DE}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:0 32px;align-items:start}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;font-size:16px}td,th{padding:7px 22px 7px 0;text-align:left;vertical-align:top;border-top:1px solid #D5DAE4}
+th{border:0;font-weight:600}
+pre{font:14px/1.45 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0;padding:12px;max-height:340px;
+overflow:auto;background:#F1F3F7}
+.form{display:grid;gap:16px;max-width:680px}.form label{display:grid;gap:4px;font-weight:600}
+.form small{font-weight:400;font-size:16px;color:#4A5670}
+.page input,.page select,.page textarea{box-sizing:border-box;width:100%;min-height:46px;padding:8px 12px;background:#fff;
+border:1px solid #6B7690;border-radius:6px;font-weight:400}
+.page textarea{min-height:130px}
+
+@media (max-width:860px){
+h1{font-size:28px;padding-bottom:18px}
+header{gap:2px 16px}.new{margin-left:auto}
+nav{order:3;width:100%}#spent{order:4;margin:0;font-size:16px}nav a{padding:11px 9px}
+.chart{--name:0px}
+.axis+.sec{margin-top:0;padding-top:14px;width:auto}
+.g>summary,.r,.steps .r{height:auto;grid-template-columns:minmax(0,1fr);padding:9px 0 12px;row-gap:6px}
+.n{padding:0 8px 0 24px}.lane>summary .n{padding-left:42px}.lane>summary .n:before{left:21px}
+.g>summary .n:before{top:7px}
+.fork,.axis .q,.chip{display:none}
+.n b{white-space:normal}.n small{padding-right:96px}
+.n em{display:block;position:absolute;right:8px;bottom:0;font-size:16px;font-weight:600}
+.panel{grid-template-columns:minmax(0,1fr);padding-top:20px}
+.steps{--name:0px;padding:6px 14px}.steps .n{padding-left:0}
+.acts,.acts .b{width:100%}.more{padding-left:42px}
+.d.next{margin-left:-20px}
+}
+@media (prefers-reduced-motion:reduce){.s.run{animation:none}}
+</style>
+<header><strong>AgentOps</strong>
+<nav aria-label="Main"><a href="#">Now</a><a href="#/tasks">All tasks</a><a href="#/spending">Spending</a><a href="#/settings">Settings</a></nav>
+<span id="spent"></span><a class="new" href="#/new">New task</a></header>
+<h1 id="head">Loading</h1><div id="settings" role="alert" hidden></div><div id="board"></div>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const LIVE = ['working','coding','answering','reviewing','checks','handing over'];
+const STAGES = ['Plan', 'Code', 'Review', 'Checks', 'Pull request'];
+const open = new Map(), shown = new Map(), logs = {}, drafts = {};   // drafts: what is being typed survives the redraws
+let filter = null, kindFilter = null, showIdle = false, last = '', period = 'today';
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const span = s => {
+  const m = Math.max(1, Math.round(s / 60));
+  return m < 60 ? m + ' min' : m < 1440 ? Math.floor(m / 60) + ' h' + (m % 60 ? ` ${m % 60} min` : '') : plural(Math.floor(m / 1440), 'day');
+};
+const clock = t => {
+  const at = new Date(t * 1000), day = at.toDateString() === new Date().toDateString() ? {} : {weekday: 'short'};
+  return at.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit', ...day});
+};
+const ago = t => t ? span(Math.max(0, Date.now() / 1000 - t)) + ' ago' : '';
+const isOpen = (id, start = false) => open.get(id) ?? start;
+const fold = (id, start = false) => `data-id="${esc(id)}" data-start="${start ? 1 : ''}" ${isOpen(id, start) ? 'open' : ''}`;
+const button = (act, id, label, cls = 'b', more = '') =>
+  `<button type="button" class="${cls}" data-act="${act}" data-id="${esc(id)}"${more}>${esc(label)}</button>`;
+const link = (url, label) => /^https?:/.test(url) ? `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(label)}</a>` : esc(label);
+
+/* ---- Now: the timeline ---- */
+function range(rows, now) {
+  // An old question must not squeeze today's work into a sliver, so only running work can stretch the chart past 3 hours.
+  const all = rows.flatMap(r => [r, ...r.children]), first = list => Math.min(now, ...list.flatMap(r => r.segs.slice(0, 1).map(s => s[0])));
+  const most = Math.min(86400, Math.max(10800, (now - first(all.filter(r => r.live))) * 1.05));
+  return [now - Math.min(most, Math.max(1800, (now - first(all)) * 1.05)), now];
+}
+function row(r, [from, to], up = 0) {
+  const pos = t => Math.min(100, Math.max(0, (t - from) / (to - from) * 100)), at = t => pos(t).toFixed(2) + '%';
+  const end = r.segs.at(-1), going = end && end[2] !== 'done', time = (r.time ?? (going ? span(end[1] - end[0]) : '')).trim();
+  const long = !r.time && going ? (end[2] === 'wait' ? 'Waiting ' : 'Running ') + time : time;
+  const left = end ? pos(end[0]) : 0;
+  const chip = !going || !time ? '' : left > 91 ? `<span class="chip" style="right:${(100 - left).toFixed(2)}%">${time}</span>` :
+    `<span class="chip" style="left:${left.toFixed(2)}%">${left > 72 ? time : long}</span>`;
+  return `<span class="n"><b title="${esc(r.title)}">${esc(r.title)}</b><small class="${r.tone === 'you' ? 'you-t' : r.tone === 'bad' ? 'bad-t' : ''}"
+    title="${esc(r.status)}">${esc(r.status)}</small>${time ? `<em>${time}</em>` : ''}</span><span class="t">${
+    up && r.segs[0][0] >= from ? `<i class="fork" style="left:${at(r.segs[0][0])};top:${10 - up}px;height:${up}px"></i>` : ''}${
+    r.segs.filter(s => s[1] > from).map(([a, b, kind]) => `<i class="s ${esc(kind)}" style="left:${at(a)};width:${(pos(b) - pos(a)).toFixed(2)}%"></i>`).join('')}${
+    r.dots.filter(d => d[0] >= from).map(([t, kind]) => `<i class="d ${esc(kind)}" style="left:${at(t)}"></i>`).join('')}${
+    r.tone === 'next' ? '<i class="d next" style="left:100%"></i>' : ''}${chip}</span>`;
+}
+function steps(list, now) {
+  if (list.length < 2) return '';
+  const from = list[0].from, done = list.at(-1).kind === 'wait' ? list.at(-1).from : now;
+  const to = Math.min(now, done + Math.max(60, (done - from) * .6));      // a long wait must not hide the work before it
+  return `<div class="steps" role="group" aria-label="Steps so far">` + list.map(s => {
+    const b = Math.min(s.to, to), you = s.dot === 'you' && s.to >= now, time = span(s.to - s.from);
+    return `<div class="r">${row({title: s.name, status: s.note || time, tone: you ? 'you' : s.dot === 'bad' ? 'bad' : '', time: s.note ? time : ' ',
+      segs: [[s.from, b, s.kind]], dots: [...(s.kind === 'wait' ? [] : [[s.from, 'start']]), ...(s.dot ? [[s.kind === 'wait' ? s.from : b, s.dot]] : [])]},
+      [from, to])}</div>`; }).join('') + '</div>';
+}
+function say(r, d) {
+  const a = r.act || {}, session = d.tasks.find(t => t.id && t.id === r.session);
+  const head = text => `<h2${text.length > 130 ? ' class="long"' : ''}>${esc(text)}</h2>`;
+  const more = session ? `<div class="links"><a href="#${esc(session.id)}">Read the full log</a></div>` : '';
+  if (a.kind === 'answer') {
+    const one = a.questions.length === 1, options = one ? a.options : [];
+    return (one ? head(a.questions[0]) : a.questions.length ? head(`It has ${a.questions.length} questions`) +
+        `<ol>${a.questions.map(q => `<li>${esc(q)}</li>`).join('')}</ol>` : head('It stopped and needs your help')) +
+      (options.length ? `<div class="acts">${options.map((o, i) => button('answer', a.id, o, i ? 'b' : 'b main', ` data-text="${esc(o)}"`)).join('')}</div>` : '') +
+      `<label>${options.length ? 'Or write your own answer' : 'Your answer'}<textarea data-draft="${esc(a.id)}">${esc(drafts[a.id])}</textarea></label>
+      <div class="acts">${button('answer', a.id, 'Send answer', options.length ? 'b' : 'b main')}</div>
+      <details class="why" ${fold('why-' + a.id, !a.questions.length)}><summary>Why it stopped</summary><div class="ask">${esc(a.message)}</div></details>` + more;
+  }
+  if (a.kind === 'session') {
+    const app = session?.harness === 'OpenCode' ? 'OpenCode' : 'Claude';
+    return head(r.status === 'Has a question' ? `Answer this in ${app}` : `Check ${app}: it may want your approval`) +
+      `<div class="ask">${esc(a.text)}</div>` + (a.links.length ? `<div class="links">${a.links.map(u => link(u, u)).join('')}</div>` : '') + more;
+  }
+  if (a.kind === 'pr') return head('Open a pull request?') + `<p>The review and every check passed. This pushes the branch; nothing is merged.</p>
+    <div class="acts">${button('open_pr', a.id, 'Open pull request', 'b main')}</div>` + more;
+  if (a.kind === 'plan') return head(a.tasks.length ? `Start this plan of ${plural(a.tasks.length, 'task')}?` : 'Start this task?') +
+    (a.tasks.length ? `<ol>${a.tasks.map(t => `<li>${esc(t.title)}${t.note ? `<small>${esc(t.note)}</small>` : ''}</li>`).join('')}</ol>` : '') +
+    `<div class="acts">${button('start', a.id, a.tasks.length ? 'Start the plan' : 'Start', 'b main')}</div>`;
+  if (a.kind === 'retry') return head('It stopped before it was finished') + `<p>${esc(a.reason || 'No reason was recorded.')}</p>
+    <div class="acts">${button('retry', a.id, 'Try again', 'b main')}</div>` + more;
+  if (a.kind === 'rerun') return head(r.status) + `<div class="acts">${button('rerun', a.id, 'Run it again', 'b main')}</div>` + more;
+  if (a.kind === 'todo') return head(r.status) + `<p>It starts by itself. Nothing needs you.</p><div class="acts">${button('cancel', a.id, 'Cancel this task')}</div>`;
+  if (a.kind === 'run') return head(r.status) + (a.now ? `<p>${esc(a.now.replace(/^says: /, ''))}</p>` : '') +
+    (a.stop ? `<div class="acts">${button('stop', a.stop, 'Stop')}</div>` : '') + more;
+  return head(r.since && !r.live ? `${r.status} at ${clock(r.since)}` : r.status) + more;
+}
+function task(r, d, win, up = 0) {
+  const kids = r.children, own = !kids.length || r.need && r.act;
+  let clear = !own;                                    // a white line drops from this one to each line under it
+  const lanes = kids.map((c, i) => {
+    const fork = clear && c.segs.length && r.segs.length && r.segs[0][0] <= c.segs[0][0] ? 58 * (i + 1) : 0;
+    clear = clear && !isOpen(c.id);
+    return task(c, d, win, fork);
+  }).join('');
+  return `<details class="g ${r.lane ? 'lane' : ''}" ${fold(r.id, kids.length > 0)}><summary>${row(r, win, up)}</summary>${
+    own ? `<div class="panel"><div class="say">${say(r, d)}</div>${steps(r.steps, d.timeline.now)}</div>` : ''}${lanes}${
+    kids.length && !own && r.session ? `<div class="more"><a href="#${esc(r.session)}">Read the full log</a></div>` : ''}</details>`;
+}
+function home(d) {
+  const {needs, working, now, finished} = d.timeline, rows = [...needs, ...working];
+  for (const r of rows) for (const c of r.children) c.lane = true;
+  const after = finished ? `<a class="after" href="#/tasks">${finished} finished today</a>` : '';
+  if (!rows.length) return `<main class="chart"><div class="empty"><p>Nothing is running and nothing waits for you.</p>
+    <p>Use New task to start one, or ask Claude Code to hand a task to AgentOps.</p></div>${after}</main>`;
+  const win = range(rows, now), minutes = (win[1] - win[0]) / 60, step = [5, 10, 15, 30, 60, 120, 240].find(m => minutes / m <= 7) * 60;
+  const offset = new Date(now * 1000).getTimezoneOffset() * 60, ticks = [];
+  for (let t = Math.ceil((win[0] - offset) / step) * step + offset; t < now; t += step) ticks.push(t);
+  const at = t => (t - win[0]) / (win[1] - win[0]) * 100;
+  return `<main class="chart"><div class="grid" aria-hidden="true">${ticks.map(t => `<i style="left:${at(t).toFixed(2)}%"></i>`).join('')}</div>
+    <div class="axis" aria-hidden="true">${ticks.map((t, i) => at(t) < 3 || at(t) > 86 ? '' :
+      `<span class="${i % 2 || at(t) > 66 || at(t) < 8 ? 'q' : ''}" style="left:${at(t).toFixed(2)}%">${clock(t)}</span>`).join('')}<strong>Now, ${clock(now)}</strong></div>
+    ${needs.length ? '<h2 class="sec">Needs you</h2>' + needs.map(r => task(r, d, win)).join('') : ''}
+    ${working.length ? '<h2 class="sec">Working</h2>' + working.map(r => task(r, d, win)).join('') : ''}${after}</main>`;
+}
+function headline({need_count: n, agent_count: m}) {
+  const needs = n ? `${plural(n, 'task')} ${n === 1 ? 'needs' : 'need'} you` : '', runs = m ? `${plural(m, 'agent')} ${m === 1 ? 'is' : 'are'} working` : '';
+  return needs || runs ? [needs || 'Nothing needs you', runs].filter(Boolean).join(', ') : 'All quiet';
+}
+
+/* ---- All tasks: sessions and task files ---- */
+const KINDS = {development: 'Coding', investigation: 'Investigation', support: 'Support', learning: 'Learning', join: 'Joining', unknown: 'Unknown'};
+const kindBadge = (kind, tag = 'span') => !kind ? '' :
+  `<${tag} class="tag kind ${esc(kind in KINDS ? kind : 'other')} ${kind === kindFilter ? 'on' : ''}"${
+  tag === 'button' ? ` type="button" data-kind="${esc(kind)}" title="Show only this kind of work"` : ''}>${esc(KINDS[kind] || String(kind))}</${tag}>`;
+const k = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : n;
+const tokens = u => !u || !u.calls ? '' :
+  `${k(u.input)} tokens in, ${k(u.output)} out, ${k(u.cache_read)} cache read, ${k(u.cache_write)} cache write, list price ${esc(u.list_label || 'unknown')}`;
+const price = l => !l.spent || !l.spent.calls ? `$${l.cost.toFixed(2)}` : l.spent.list_label === 'no price' ? 'no price' :
+  `$${l.spent.list.toFixed(2)}${l.spent.unpriced.length ? '+' : ''}`;       // the +: a model in it has no price
+const links = t => (t.issue ? link(t.issue.url, 'Issue ' + t.issue.label) + ' ' : '') + t.prs.slice(-3).map(p => link(p.url, 'Pull request ' + p.label)).join(' ');
+const busy = t => t.state === 'working' || t.busy > 0;
+const repoOf = t => (t.issue || t.prs.at(-1))?.label.split(/[#!]/)[0] || t.project;   // worktree folders make poor tags
+const tags = t => [...new Set([repoOf(t), t.issue && '#' + t.issue.url.split('/').at(-1)].filter(Boolean))];
+const chips = t => t.kinds.map(kind => kindBadge(kind, 'button')).join('') +
+  tags(t).map(g => `<button type="button" class="tag" data-tag="${esc(g)}">${esc(g)}</button>`).join('');
+function doing(t) {
+  if (t.queue) return `${t.queue.stage}, round ${t.queue.round}`;
+  if (t.urgent) return 'Needs you: ' + t.you.replace(/^Answer: /, '');
+  const review = t.agents.filter(a => a.role === 'Reviews' && LIVE.includes(a.state)).at(-1);
+  if (review) {
+    const coder = t.agents.filter(a => a.role === 'Coding' && a.handed === review.handed).at(-1);
+    return `Reviewing ${coder ? '"' + coder.title + '"' : review.title}, ${span(review.seconds)}`;
+  }
+  return busy(t) ? (t.events.at(-1) || 'Working') : t.you;
+}
+const card = t => `<div class="item ${t.urgent ? 'urgent' : ''}">${t.id ? `<a href="#${esc(t.id)}"><b>${esc(t.title)}</b></a>` : `<b>${esc(t.title)}</b>`}
+  <span class="small">${ago(t.last)}${t.harness ? ' in ' + esc(t.harness) : ''}</span>
+  <div class="doing">${esc(doing(t))}</div><div>${chips(t)}</div></div>`;
+function list(d) {
+  const match = d.tasks.filter(t => (!filter || tags(t).includes(filter)) && (!kindFilter || t.kinds.includes(kindFilter)));
+  const active = match.filter(t => t.urgent || busy(t)).sort((a, b) => b.urgent - a.urgent);
+  const idle = match.filter(t => !t.urgent && !busy(t));
+  const only = [filter, kindFilter && (KINDS[kindFilter] || kindFilter)].filter(Boolean).map(esc).join(' + ');
+  return `<main class="page"><h2>Sessions</h2>${only ? `<div>Only ${only} <button type="button" data-tag="">Show all</button></div>` : ''}${
+    active.map(card).join('') || '<div class="dim">No session is running or waiting for you.</div>'}${
+    idle.length ? `<button type="button" data-idle>${showIdle ? 'Hide' : 'Show'} ${plural(idle.length, 'idle session')}</button>` : ''}${
+    showIdle ? idle.map(card).join('') : ''}${tasklist(d)}</main>`;
+}
+function tasklist(d) {
+  const today = new Date().toDateString(), recent = t => new Date(t.mtime * 1000).toDateString() === today;
+  const NAMES = {blocked: 'Stopped, needs you', planned: 'Waiting for you to start', running: 'Running', todo: 'Up next', done: 'Finished today', cancelled: 'Cancelled'};
+  const groups = Object.fromEntries(Object.keys(NAMES).map(s => [s, []]));
+  for (const t of d.taskfiles) {
+    const status = t.status === 'diagnosing' ? 'running' : t.status;
+    if (groups[status] && (status !== 'done' || recent(t))) groups[status].push(t);
+  }
+  const plans = new Set(), folder = t => t.repo + '/' + t.name.split('/').slice(0, -1).join('/');
+  const first = t => !plans.has(folder(t)) && plans.add(folder(t));         // one Start button per plan
+  const byPlan = {};
+  for (const t of d.taskfiles) if (t.plan_spent) (byPlan[folder(t)] ??= []).push(t);
+  const ended = t => t.status === 'done' || t.status === 'cancelled';
+  const shownPlans = Object.entries(byPlan).filter(([, ts]) => ts.some(t => !ended(t) || recent(t)));
+  const id = t => t.repo + '/' + t.name;
+  return `<h2>Task files</h2>` + (Object.keys(NAMES).filter(s => groups[s].length).map(s => `<h3>${NAMES[s]}</h3>` + groups[s].map(t =>
+    `<div class="item"><b>${esc(t.title)}</b> ${t.type === 'development' ? '' : kindBadge(t.type)}
+      <div class="small">${esc(id(t))}${t.after.length ? ', after ' + esc(t.after.join(', ')) : ''}${t.from ? ', from ' + esc(t.from) : ''}</div>
+      ${tokens(t.spent) ? `<div class="small">${tokens(t.spent)}</div>` : ''}
+      ${t.reason ? `<div class="small">${esc(t.reason)}</div>` : ''}${t.result ? `<div class="small">${esc(t.result)}</div>` : ''}
+      ${t.status === 'blocked' || t.status === 'cancelled' ? button('retry', id(t), 'Try again', '') : ''}
+      ${t.status === 'planned' && first(t) ? button('start', id(t), t.plan ? 'Start the plan' : 'Start', '') : ''}
+      ${t.status === 'todo' || t.status === 'planned' ? button('cancel', id(t), 'Cancel', '') : ''}</div>`).join('')).join('') ||
+    '<div class="dim">No task files waiting, running or finished today.</div>') +
+    (shownPlans.length ? '<h2>Plans</h2>' + shownPlans.map(([name, ts]) => `<div class="item"><b>${esc(name)}</b>
+      <div class="small">${ts.filter(t => t.status === 'done').length} of ${ts.length} tasks finished</div>
+      <div class="small">${tokens(ts[0].plan_spent) || 'No model calls yet'}</div></div>`).join('') : '');
+}
+
+/* ---- One session ---- */
+const skills = list => `<div class="small">Skills: ${list === null ? 'not recorded' : list.length ? list.map(esc).join(', ') : 'none loaded'}</div>`;
+const used = a => !(a.given || []).length ? '' : `<div class="small">Given: ${a.given.map(esc).join(', ')}${
+  a.given.some(g => g.startsWith('knowledge base ')) ?
+  '<br>Opened: ' + (a.opened.length ? a.opened.map(esc).join(', ') : 'no documents from the knowledge base') : ''}</div>`;
+function box(a, key) {
+  const live = LIVE.includes(a.state);
+  return `<div class="item"><b>${esc(a.title)}</b> <span class="small">${esc(a.state)}</span> ${kindBadge(a.kind)}
+    <div class="small">${esc(a.model)}, ${span(a.seconds)}, ${plural(a.tools, 'tool call')}, ${tokens(a.spent) || esc(a.usage)}</div>
+    ${skills(a.skills)}${used(a)}
+    ${a.handed ? `<div class="small">Handed: ${esc(a.handed.slice(0, 90))}</div>` : ''}
+    ${a.returned ? `<div class="small">Returned: ${esc(a.returned.slice(0, 110))}</div>` : ''}
+    ${live && a.events.length ? `<div class="small">Now: ${esc(a.events.at(-1).slice(0, 90))}</div>` : ''}
+    ${a.can_stop ? button('stop', a.id, 'Stop', '') : ''}${a.can_rerun ? button('rerun', a.id, 'Run it again', '') : ''}${
+    a.can_pr ? button('open_pr', a.id, 'Open pull request', '') : ''}
+    <button type="button" data-key="${esc(key)}" data-run="${esc(a.id)}" aria-expanded="${shown.has(key)}">${shown.has(key) ? 'Hide' : 'Show'} log</button>
+    ${shown.has(key) ? `<pre data-log="${esc(key)}">${(logs[a.id] || a.events).map(esc).join('\n')}</pre>` : ''}</div>`;
+}
+function column(t, name, title) {
+  const all = t.agents.filter(a => a.role === name);
+  const live = all.filter(a => LIVE.includes(a.state)), rest = all.filter(a => !LIVE.includes(a.state));
+  const some = live.concat(rest.slice(-4).reverse()), hidden = all.length - some.length;
+  return !all.length ? '' : `<div><h2>${title}</h2>${some.map(a => box(a, t.id + a.title + a.start)).join('')}${
+    hidden ? `<div class="small">${hidden} earlier not shown</div>` : ''}</div>`;
+}
+function past(t) {
+  if (!t.handovers.length) return '';
+  return `<h2>Handovers</h2><div class="scroll"><table><tr><th>Time</th><th>Task</th><th>What happened</th><th>Why</th></tr>${t.handovers.map(h =>
+    `<tr><td>${clock(h.when)}</td><td>${esc(h.task)}</td><td>${esc(h.what)}</td><td>${esc(h.why)}${h.notes ?
+      `<details ${fold('note-' + h.task + h.when)}><summary>Notes</summary><div class="ask">${esc(h.notes)}</div></details>` : ''}</td></tr>`).join('')}</table></div>`;
+}
+const parts = t => !t.lanes?.length ? '' : `<h2>Tasks</h2><div class="scroll"><table><tr><th>Task</th><th>Result</th><th>Fixes</th><th>List price</th></tr>${
+  t.lanes.map(l => `<tr><td><b>${esc(l.title || l.name)}</b>${l.summary && l.summary !== l.title ? `<div class="small">${esc(l.summary)}</div>` : ''}</td>
+    <td>${esc(l.state)}</td><td>${Number(l.rounds) || 0}</td><td>${price(l)}</td></tr>`).join('')}</table></div>`;
+function fixbox(t) {
+  const run = t.agents.filter(a => a.can_fix).at(-1);
+  return !run ? '' : `<h2>Send it back with notes</h2><label>What did "${esc(run.title)}" get wrong?
+    <textarea data-draft="fix-${esc(run.id)}">${esc(drafts['fix-' + run.id])}</textarea></label>${button('fix', run.id, 'Send notes', 'main')}`;
+}
+function full(t) {
+  const reports = t.agents.filter(a => a.role === 'Reviews' && a.report), stage = t.pipeline.stage;
+  return `<main class="page"><p>${esc(doing(t))}</p>${stage === null ? '' : `<p class="dim">Step ${stage + 1} of ${STAGES.length}: ${STAGES[stage]}</p>`}
+    <div>${chips(t)} ${links(t)}</div>
+    ${t.queue ? `<h2>Queue, round ${esc(t.queue.round)}</h2><p>${esc(t.queue.stage)}</p><p class="small">${esc(t.queue.detail)}</p>
+      <details ${fold('queue-scope', true)}><summary>What this run covers</summary><ul>${(t.queue.features || []).map(f => `<li>${esc(f)}</li>`).join('')}</ul></details>
+      <ol>${t.queue.steps.map(s => `<li>${s === t.queue.stage ? `<b>${esc(s)}</b>` : esc(s)}</li>`).join('')}</ol>` : ''}
+    ${t.action ? `<div class="note"><b>What you need to do</b><div class="ask">${esc(t.action.text || t.you)}</div>${t.action.links.map(u => link(u, u)).join('<br>')}</div>` : ''}
+    ${parts(t)}${fixbox(t)}
+    <h2>Log</h2><div class="small">${esc(t.model || '')} ${plural(t.agents.length, 'agent')}, $${t.cost.toFixed(2)} paid, ${tokens(t.usage_total) || k(t.tokens) + ' tokens out'}</div>${skills(t.skills)}
+    <pre data-log="session">${(logs[t.id]?.length ? logs[t.id] : t.events).map(esc).join('\n')}</pre>
+    <button type="button" data-copy="${esc(t.id)}">Copy session ID</button>
+    ${reports.length ? '<h2>Review reports</h2>' + reports.slice(-4).reverse().map(a => `<div class="item"><b>${esc(a.title)}</b> <span class="small">${esc(a.model)}</span><div class="ask">${esc(a.report)}</div></div>`).join('') : ''}
+    <div class="cols">${column(t, 'Coding', 'Coding')}${column(t, 'Reviews', 'Reviews')}${column(t, 'Helpers', 'Helpers')}</div>${past(t)}</main>`;
+}
+
+/* ---- Spending, settings, new task ---- */
+function money(d) {
+  const panel = d.usage[period] || {rows: [], total: {}}, total = panel.total || {};
+  const cells = r => `<tr><td>${esc(r.role)}</td><td>${esc(r.model)}</td><td>${r.calls}</td><td>${k(r.input)}</td><td>${k(r.output)}</td>` +
+    `<td>${k(r.cache_read)}</td><td>${k(r.cache_write)}</td><td>${esc(r.paid_label)}</td><td>${esc(r.list_label)}</td></tr>`;
+  return `<main class="page"><div>${[['today', 'Today'], ['7', '7 days'], ['30', '30 days']].map(([key, label]) =>
+    `<button type="button" data-period="${key}" aria-pressed="${period === key}">${label}</button>`).join('')}</div>
+    <p class="dim">List price is what the API would charge. It is not a bill.</p>
+    <div class="scroll"><table><tr><th>Role</th><th>Model</th><th>Calls</th><th>Input</th><th>Output</th><th>Cache read</th><th>Cache write</th><th>Paid</th><th>List price</th></tr>
+    ${panel.rows.map(cells).join('') || '<tr><td colspan="9">No model calls in this period.</td></tr>'}
+    ${panel.rows.length ? cells({...total, role: 'Total', model: ''}) : ''}</table></div></main>`;
+}
+function showTools(d) {
+  const list = d.mcp || [], count = list.reduce((n, s) => n + s.tools.length, 0);
+  const rows = list.map(s => s.error
+    ? `<tr><td>${esc(s.name)}</td><td colspan="2">${esc(s.error)}</td></tr>`
+    : s.tools.map(t => `<tr><td>${esc(s.name)}</td><td>${t.allowed ? 'allowed' : 'blocked'}</td>
+      <td>${esc(t.name)} <span class="dim">${esc(t.description)}</span></td></tr>`).join('')).join('');
+  const at = list.map(s => s.at).filter(Boolean).sort().at(-1);
+  return `<main class="page" id="tools"><h2>Tools for investigations</h2>
+    <p class="dim">${plural(list.length, 'server')}, ${plural(count, 'tool')}${list.some(s => s.error) ? ', some not listed' : ''}${at ? ', listed ' + esc(at) : ''}</p>
+    ${rows ? `<div class="scroll"><table><tr><th>Server</th><th>Use</th><th>Tool</th></tr>${rows}</table></div>` : '<p>No MCP servers are registered.</p>'}
+    <h2>Repositories</h2>${d.repos.length ? `<ul>${d.repos.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : '<p>None yet.</p>'}
+    <p class="dim">Both are set in .agentops/config.yaml in your home folder.</p></main>`;
+}
+function newTask(d) {
+  if (!d.repos.length) return '<main class="page"><p>Add a repository under repos: in .agentops/config.yaml in your home folder first.</p></main>';
+  const was = (key, start = '') => esc(drafts['new-' + key] ?? start);
+  const field = (key, label, hint, start) => `<label>${label}<input data-field="${key}" data-draft="new-${key}" value="${was(key, start)}"><small>${hint}</small></label>`;
+  const pick = (key, label, values) => `<label>${label}<select data-field="${key}" data-draft="new-${key}">${values.map(v =>
+    `<option value="${esc(v)}" ${drafts['new-' + key] === v ? 'selected' : ''}>${esc(key === 'type' ? KINDS[v] || v : v)}</option>`).join('')}</select></label>`;
+  return `<main class="page"><div class="form" data-form>${field('title', 'Title', 'What should be done, in a few words')}
+    <label>Instructions<textarea data-field="body" data-draft="new-body">${was('body')}</textarea></label>
+    ${pick('repo', 'Repository', d.repos)}${pick('type', 'Kind of work', d.types)}
+    ${field('name', 'File name', 'Letters, digits, _ and -')}
+    ${field('allowed', 'Files it may change', 'For coding only, for example dashboard.py, tests/*')}
+    ${field('checks', 'Checks', 'For example python -m pytest -q tests | python -m ruff check .')}
+    ${field('tier', 'Model tier', 'free, cheap or strong', 'cheap')}
+    <div>${button('new_task', '', 'Create task', 'main')}</div></div></main>`;
+}
+
+/* ---- drawing and acting ---- */
+const VIEWS = {'/tasks': ['All tasks', list], '/spending': ['Spending', money], '/settings': ['Settings', showTools], '/new': ['New task', newTask]};
+const where = () => decodeURIComponent(location.hash.slice(1));
+function spot(el) {                                    // finds the focused control again after a redraw
+  if (!el || !$('board').contains(el)) return null;
+  if (el.matches('summary')) return `details[data-id="${CSS.escape(el.parentElement.dataset.id)}"]>summary`;
+  const data = [...el.attributes].filter(a => a.name.startsWith('data-') || a.name === 'href');
+  return data.length ? el.localName + data.map(a => `[${a.name}="${CSS.escape(a.value)}"]`).join('') : null;
+}
+function render(d) {
+  const scrolled = {}, focus = spot(document.activeElement);   // a log stays where it was scrolled to; one at the bottom follows new lines
+  document.querySelectorAll('pre[data-log]').forEach(p => {
+    if (p.scrollHeight - p.scrollTop - p.clientHeight > 4) scrolled[p.dataset.log] = p.scrollTop; });
+  const at = where(), session = at && d.tasks.find(t => t.id && (t.id === at || (t.grouped && t.agents.some(a => a.id === at))));
+  const [title, draw] = session ? [session.title, () => full(session)] : VIEWS[at] || [headline(d.timeline), home];
+  const share = d.budget ? d.today / d.budget : 0;
+  $('spent').className = share >= 1 ? 'over' : share >= .8 ? 'near' : '';
+  $('spent').textContent = `$${d.today.toFixed(2)} spent of $${d.budget.toFixed(2)} today`;
+  $('settings').textContent = d.settings_error || '';
+  $('settings').hidden = !d.settings_error;
+  $('head').textContent = title;
+  document.title = (d.timeline.need_count ? `(${d.timeline.need_count}) ` : '') + 'AgentOps';
+  document.querySelectorAll('nav a').forEach(a => a.getAttribute('href') === '#' + (at in VIEWS ? at : session ? '/tasks' : '') ?
+    a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  document.body.style.setProperty('--sync', -(Date.now() % 1000) + 'ms');       // the stripes go on where they were
+  $('board').innerHTML = draw(d);
+  document.querySelectorAll('pre[data-log]').forEach(p => p.scrollTop = scrolled[p.dataset.log] ?? p.scrollHeight);
+  if (focus) document.querySelector(focus)?.focus({preventScroll: true});
+}
+const redraw = () => last && render(JSON.parse(last));
+const ASK = {rerun: 'Run this task again? It edits the same folder and paid models cost money.',
+  answer: 'Send this answer and continue the task? The worker goes on in the same folder and paid models cost money.',
+  retry: 'Queue this task again? It goes on in the same folder if it has one, and paid models cost money.',
+  start: 'Start every task of this plan? The watcher picks them up and paid models cost money.',
+  cancel: 'Cancel this task? The watcher will leave it alone.',
+  open_pr: 'Push the branch and open a pull request?',
+  fix: 'Start a worker with these notes? It edits the same folder and paid models cost money.',
+  new_task: 'Create this task? The watcher picks it up and paid models cost money.', stop: 'Stop this worker?'};
+async function send(b) {
+  const {act, id} = b.dataset, body = {id};
+  if (act === 'answer') {
+    body.text = (b.dataset.text || drafts[id] || '').trim();
+    if (!body.text) return alert('Write an answer first.');
+  } else if (act === 'fix') {
+    body.notes = (drafts['fix-' + id] || '').trim();
+    if (!body.notes) return alert('Write the notes first.');
+  } else if (act === 'new_task') {
+    b.closest('[data-form]').querySelectorAll('[data-field]').forEach(el => body[el.dataset.field] = el.value.trim());
+    if (!body.name || !body.title || (body.type === 'development' && !body.allowed)) return alert('Give the task a title, a file name and the files it may change.');
+  }
+  if (!confirm(b.dataset.text ? `Answer "${b.dataset.text}"? The worker goes on with it and paid models cost money.` : ASK[act])) return;
+  b.disabled = true;
+  try {
+    const res = await fetch('/api/' + act, {method: 'POST', headers: {'X-Token': '__TOKEN__'}, body: JSON.stringify(body)});
+    if (res.status === 403) return location.reload();      // the board restarted and has a new token
+    const out = await res.json();
+    if (!out.ok) return alert(out.message);
+    if (act === 'answer') delete drafts[id];
+    if (act === 'fix') delete drafts['fix-' + id];
+    if (act === 'new_task') { Object.keys(drafts).filter(n => n.startsWith('new-')).forEach(n => delete drafts[n]); location.hash = '#/tasks'; }
+    document.activeElement?.blur();                        // a phone keeps the text box focused, which holds back redraws
+    tick();
+  } catch (e) { alert('The dashboard did not answer. Check that it is still running.'); } finally { b.disabled = false; }
+}
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('button');
+  if (!b) return;
+  const data = b.dataset;
+  if (data.act) return send(b);
+  if (data.period) period = data.period;
+  else if ('tag' in data) { filter = data.tag || null; if (!filter) kindFilter = null; }
+  else if (data.kind) kindFilter = kindFilter === data.kind ? null : data.kind;
+  else if (data.copy) return navigator.clipboard.writeText(data.copy);
+  else if ('idle' in data) showIdle = !showIdle;
+  else if (data.key) { if (!shown.delete(data.key)) { shown.set(data.key, data.run); await fetchLog(data.run); } }
+  if ('tag' in data || data.kind) location.hash = '#/tasks';
+  redraw();
+});
+document.addEventListener('input', ev => { if (ev.target.dataset.draft) drafts[ev.target.dataset.draft] = ev.target.value; });
+document.addEventListener('toggle', ev => {
+  const {id, start} = ev.target.dataset;
+  if (!id || isOpen(id, !!start) === ev.target.open) return;
+  open.set(id, ev.target.open);
+  if (ev.target.matches('.g')) redraw();                   // the white lines between tasks depend on what is open
+}, true);
+let pressed = false;                                       // a redraw between press and release would swallow the click
+document.addEventListener('pointerdown', () => pressed = true);
+for (const name of ['pointerup', 'pointercancel']) document.addEventListener(name, () => setTimeout(() => pressed = false, 50));
+async function fetchLog(id) {
+  logs[id] = await (await fetch('/api/log?id=' + encodeURIComponent(id))).json();
+}
+let drawn = '', timer = 0, asking = false;
+async function tick() {
+  if (asking) return;
+  asking = true;
+  clearTimeout(timer);
+  try {
+    const text = await (await fetch('/api/state')).text(), at = where();
+    await Promise.all([...shown.values(), ...(at && !(at in VIEWS) ? [at] : [])].map(fetchLog));
+    const now = text + JSON.stringify(logs);
+    // no redraw while an answer or a task is being typed
+    if (now !== drawn && !pressed && !document.activeElement?.matches('textarea, input, select')) { drawn = now; last = text; render(JSON.parse(text)); }
+  } catch (e) { $('head').textContent = 'The dashboard is not answering'; drawn = ''; }
+  asking = false;
+  timer = setTimeout(tick, document.hidden ? 30000 : 2000);
+}
+document.addEventListener('visibilitychange', () => document.hidden || tick());
+addEventListener('hashchange', async () => {
+  const at = where();
+  document.activeElement?.blur();
+  if (at && !(at in VIEWS)) await fetchLog(at).catch(() => {});
+  redraw();
+  scrollTo(0, 0);
+});
+tick();
+</script>
+</html>
