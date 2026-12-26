@@ -189,6 +189,25 @@ def test_state_links_worker_to_its_session(tmp_path, monkeypatch):
     assert tasks[1]["lanes"] == []
 
 
+def test_an_unreadable_transcript_does_not_hide_the_others(tmp_path, monkeypatch):
+    """Windows lists a file whose path is over 260 characters but cannot open it."""
+    monkeypatch.setattr(claude_code, "CLAUDE", str(tmp_path / "claude"))
+    project = tmp_path / "claude" / "p"
+    for path in ("s1.jsonl", "too-long.jsonl", "s1/subagents/agent-a1.jsonl", "s1/subagents/agent-too-long.jsonl"):
+        write(str(project / path), assistant("end_turn", text("ok")))
+    getmtime = os.path.getmtime
+
+    def listed_but_missing(path):
+        if "too-long" in str(path):
+            raise FileNotFoundError(path)
+        return getmtime(path)
+
+    monkeypatch.setattr(os.path, "getmtime", listed_but_missing)
+    tasks = claude_code.sessions(24, time.time())
+    assert list(tasks) == ["s1"]
+    assert [a["id"] for a in tasks["s1"]["agents"]] == ["agent-a1"]
+
+
 def test_session_lists_its_pull_requests(tmp_path, monkeypatch):
     def link(url, n):
         return {"type": "pr-link", "prUrl": url, "prNumber": n, "prRepository": "me/repo"}

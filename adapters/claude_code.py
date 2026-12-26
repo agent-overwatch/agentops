@@ -150,11 +150,20 @@ def usage_entries(u, session, role_name):
     return out
 
 
+def reachable(path):
+    """False for a file that is listed but cannot be opened: just deleted, or over Windows' 260-character path limit."""
+    try:
+        os.path.getmtime(path)
+    except OSError:
+        return False
+    return True
+
+
 def sessions(hours, now):
     tasks = {}
-    for main in glob.glob(os.path.join(CLAUDE, "*", "*.jsonl")):
+    for main in filter(reachable, glob.glob(os.path.join(CLAUDE, "*", "*.jsonl"))):
         session = main[:-len(".jsonl")]
-        subs = glob.glob(os.path.join(session, "subagents", "**", "agent-*.jsonl"), recursive=True)
+        subs = list(filter(reachable, glob.glob(os.path.join(session, "subagents", "**", "agent-*.jsonl"), recursive=True)))
         if now - max(os.path.getmtime(p) for p in [main, *subs]) > hours * 3600:
             continue
         t, silent = tail(main), now - os.path.getmtime(main)
