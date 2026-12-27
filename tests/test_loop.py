@@ -1561,3 +1561,43 @@ def test_run_logs_are_cleaned_as_they_are_written(tmp_path, monkeypatch):
     loop.opencode_verdict(str(tmp_path), "m/x", "q", str(tmp_path / "log.jsonl"))
     text = (tmp_path / "log.jsonl").read_text(encoding="utf-8")
     assert SECRET not in text and json.loads(text)["part"]["text"] == "found [removed: looks like an API key]"
+
+
+def commit(root, name, text="x\n"):
+    (Path(root) / name).write_text(text, encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", f"add {name}")
+
+
+def run_clean(env, **more):
+    rec = calls()
+    return loop.run_loop(env["repo"], env["task"], "cheap", None, worker_ok(rec), review_text(rec, "NO FINDINGS"),
+                         verdict_text(rec, "VERDICT: PASS"), **more)
+
+
+def test_a_task_starts_from_what_was_merged_here_and_not_pushed_yet(env):
+    commit(env["repo"], "merged_here.txt")
+    git(env["repo"], "checkout", "-q", "-b", "something-else")                 # what is checked out does not matter
+    status, message = run_clean(env)
+    assert status == "ready", message
+    assert (worktree(env) / "merged_here.txt").exists() and loop.START == "main"
+    task = taskfile.load_task(env["task"])
+    assert loop._unblock_base(env["repo"], task) == "main"
+
+
+def test_when_both_sides_moved_on_it_starts_from_origin_and_says_what_is_missing(env):
+    commit(env["repo"], "only_here.txt")
+    commit(env["seed"], "only_there.txt")
+    git(env["seed"], "push", "-q", "origin", "main")
+    status, message = run_clean(env)
+    assert status == "ready" and "1 commit that is only in your main is not in it" in message
+    assert (worktree(env) / "only_there.txt").exists() and not (worktree(env) / "only_here.txt").exists()
+
+
+def test_going_on_later_compares_with_where_the_task_started(env):
+    commit(env["repo"], "merged_here.txt")
+    run_clean(env)
+    commit(env["seed"], "only_there.txt")                                      # since then the two went apart
+    git(env["seed"], "push", "-q", "origin", "main")
+    status, message = run_clean(env, retry=True)
+    assert status == "ready" and loop.START == "main"

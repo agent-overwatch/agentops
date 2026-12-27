@@ -247,6 +247,8 @@ The host is read from each repository's `origin` address. AgentOps stores no tok
 - `pull_requests: auto`: the branch is pushed and the pull request opened as soon as the task is ready.
 - Only a branch that passed checks, gate and final review, unchanged since. Never the default branch, never a force
   push, never an approval or merge. Workers cannot run `git push`, `gh`, `az` or `open_pr.py`.
+- A task starts from your own default branch when that is ahead of `origin`. Its pull request would then also publish those commits,
+  so it is not opened, with either setting, until you push them or run the command with `--with-local`.
 - Link a work item with `work_item: 123` in the task header, or write `AB#123` in the task.
 - The dashboard links work items and pull requests, and shows the state of Azure DevOps pull requests.
 - `python <agentops>/hosts.py`, run inside an Azure repository, lists the project's repositories.

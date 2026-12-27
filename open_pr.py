@@ -59,7 +59,7 @@ def _description(ready):
     return "\n\n".join(parts)
 
 
-def open_pr(worktree):
+def open_pr(worktree, with_local=False):
     """Returns the pull request's address. Raises RuntimeError with the reason when it will not or cannot."""
     try:
         with open(_marker(worktree), encoding="utf-8") as f:
@@ -72,6 +72,10 @@ def open_pr(worktree):
     target = hosts.base_branch(worktree).removeprefix("origin/")
     if branch in ("HEAD", "main", "master", target):
         raise RuntimeError(f"will not push {branch}")
+    kept = 0 if with_local else hosts.unpushed(worktree)
+    if kept:
+        raise RuntimeError(f"it would also publish {kept} commit{'s' * (kept != 1)} of your {target} that are not on origin yet. Push "
+                           f"{target} first, or publish them with it: python open_pr.py --with-local --worktree {worktree}")
     repo = hosts.repo_of(worktree)
     if not repo:
         raise RuntimeError("origin is neither GitHub nor Azure DevOps")
@@ -107,9 +111,10 @@ def _azure(repo, branch, target, ready):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--worktree", required=True)
+    ap.add_argument("--with-local", action="store_true", help="also publish the commits of your own main that this branch starts from")
     a = ap.parse_args()
     try:
-        print(open_pr(os.path.abspath(a.worktree)))
+        print(open_pr(os.path.abspath(a.worktree), a.with_local))
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         sys.exit(f"no pull request: {exc}")
 

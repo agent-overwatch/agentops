@@ -93,6 +93,27 @@ def _notes(slug, kind, text):
     return path
 
 
+def _start_of(repo, branch, resumed=False):
+    """(what a task's branch starts from, what is missing from it or ""): your own main when it holds everything origin's
+    does, so work merged here and not pushed yet is in it; else origin's. With no origin, the branch that is checked out.
+    A task that goes on keeps the one it started from."""
+    first = _branch_note(repo, branch, "From") if resumed else ""
+    if first and _ref_exists(repo, first):
+        return first, ""
+    if not _has_origin(repo):
+        return hosts.git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "main", ""
+    remote = hosts.base_branch(repo)
+    local = remote.removeprefix("origin/")
+    if resumed or not (_ref_exists(repo, remote) and _ref_exists(repo, f"refs/heads/{local}")):
+        return remote, ""
+    ahead, behind = (int(_git(repo, "rev-list", "--count", f"{a}..{b}")) for a, b in (
+        (remote, f"refs/heads/{local}"), (f"refs/heads/{local}", remote)))
+    if ahead and not behind:
+        return local, ""
+    return remote, ahead and (f"{ahead} commit{'s' * (ahead != 1)} that {'are' if ahead != 1 else 'is'} only in your {local} "
+                              f"{'are' if ahead != 1 else 'is'} not in it, as {remote} has moved on too") or ""
+
+
 def _verdict(text):
     """"PASS" or "FAIL" when the final review says one of them near its start, and only that one; else ""."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -382,7 +403,7 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict, base=N
             _git(repo, "fetch", "origin")
         if base and not _ref_exists(repo, base):
             raise _Blocked(f"base: {base} is not a branch in {repo}")
-        start = base or (hosts.base_branch(repo) if has_origin else _git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip())
+        start, missing = (base, "") if base else _start_of(repo, branch, bool(resume_notes))
         START = start
         step = "worktree"
         if not resume_notes:
@@ -390,6 +411,8 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict, base=N
                 raise _Blocked(f"worktree: {branch} or {worktree} already exists")
             os.makedirs(os.path.dirname(worktree), exist_ok=True)
             _git(repo, "worktree", "add", worktree, "-b", branch, "--no-track", start)
+            if not base:
+                _branch_note(repo, branch, "From", start)
             _branch_note(repo, branch, "Task", task_path)
 
         def resolve(name, files, fresh):
@@ -501,7 +524,7 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict, base=N
             ok, text = code(tier, _notes(slug, f"fix{late}", problem))
             problem = "" if ok else problem + "\n\nThe last fix round failed too:\n\n" + ((text or "").strip()[:1000] or "failed")
         status, message = "ready", f"ready: {detail.strip()}"
-        message += publish(worktree, task, verdict_text)
+        message += publish(worktree, task, verdict_text) + (f"; {missing}" if missing else "")
     except _Blocked as exc:
         status, message = "blocked", str(exc)
     except finish.Refused as exc:                 # the task's own command: not for the worker or a diagnosis
@@ -914,9 +937,7 @@ def _last_result(slug):
 def _unblock_base(repo, task):
     if task["base"]:
         return task["base"]
-    if _has_origin(repo):
-        return hosts.base_branch(repo)
-    return hosts.git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "main"
+    return _start_of(repo, f"factory/{_slug(task['path'])}", resumed=True)[0]
 
 
 def _unblock_diff(worktree, base):

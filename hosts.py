@@ -65,6 +65,16 @@ def base_branch(cwd):
     return git(cwd, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "origin/main"
 
 
+def unpushed(cwd):
+    """How many commits of the local default branch this branch holds that origin does not have yet."""
+    remote = base_branch(cwd)
+    local = "refs/heads/" + remote.removeprefix("origin/")
+    if not git(cwd, "rev-parse", "--verify", "--quiet", local):
+        return 0
+    count = lambda *without: int(git(cwd, "rev-list", "--count", "HEAD", f"^{remote}", *without) or 0)
+    return count() - count(f"^{local}")
+
+
 def work_item_url(repo, number):
     if repo.host == "azure":
         return f"{repo.org}/{urllib.parse.quote(repo.project)}/_workitems/edit/{number}"

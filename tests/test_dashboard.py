@@ -1082,6 +1082,7 @@ def test_an_opened_pull_request_is_no_longer_waited_for(tmp_path, monkeypatch):
     monkeypatch.setattr(dashboard.open_pr.hosts, "repo_of", lambda wt: repo)
     monkeypatch.setattr(dashboard.open_pr, "_run", lambda *a: "")
     monkeypatch.setattr(dashboard.open_pr, "_github", lambda *a: "https://github.com/me/shop/pull/1")
+    monkeypatch.setattr(dashboard.hosts, "unpushed", lambda cwd: 0)
     assert dashboard.open_pr.open_pr("wt") == "https://github.com/me/shop/pull/1"
     assert dashboard.open_pr.waiting("wt") is False and dashboard.json.loads(marker.read_text())["commit"] == "abc"
 
