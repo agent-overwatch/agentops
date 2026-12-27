@@ -23,7 +23,23 @@ python agentops.py doctor                      # lists what is still missing, wi
 ```
 `init` writes a short `~/.agentops/config.yaml` (never over an existing one) and offers the repositories it finds that
 have a `tasks/` folder. Nothing signs in for you: `doctor` tells you which sign-in to do. `python agentops.py disconnect
-all` undoes `connect`. Or ask a coding agent to "set this up using AGENTS.md".
+all` undoes `connect`.
+
+### Or let OpenCode set it up
+
+1. Install Python, git and OpenCode, and sign in to your model provider with `opencode auth login`.
+2. `git clone https://github.com/agent-overwatch/agentops`, `cd agentops`, then `opencode`.
+3. Paste this, with your own project's folder:
+   ```
+   Set this up using AGENTS.md. I use GitHub Copilot only.
+   Connect OpenCode and add my project at C:/path/to/my-project.
+   Ask me before you run autostart.ps1.
+   ```
+   It stops where it needs you, such as for a sign-in.
+4. Close OpenCode and open it again in your project, so it finds the new agent. Switch to the **agentops** agent with Tab and
+   say what you want built. Follow the work on http://127.0.0.1:8777.
+
+With GitHub Copilot, OpenCode is all you need. The `openrouter` setup also uses Claude Code, for plans and the final review.
 
 ## Use it
 
