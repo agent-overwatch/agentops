@@ -25,14 +25,35 @@ def run_checks(worktree, commands):
     return True, ""
 
 
-def finish(worktree: str, title: str, checks: list[str], prepare: list[str] = ()) -> tuple[bool, str]:
-    """`prepare` commands (version bumps, release builds) run first and may change files."""
+class Refused(Exception):
+    """The task's own finish commands go against the task: no worker can fix that, only whoever wrote it."""
+
+
+def _out_of_bounds(worktree, task):
+    _, scope, secrets = gate.look(worktree, task) if task else ((), (), ())
+    return "; ".join([*scope, *(f"looks like a secret: {s}" for s in secrets)])
+
+
+def finish(worktree: str, title: str, checks: list[str], prepare: list[str] = (), task: dict | None = None) -> tuple[bool, str]:
+    """`prepare` commands (version bumps, release builds) run first and may change files. With `task`, what they and the
+    checks left is held to the same limits as the worker's own changes: the gate looked before they ran."""
     if not gate.changed_files(worktree):
         return False, "nothing to commit"
 
-    ok, detail = run_checks(worktree, [*prepare, *checks])
+    if prepare:
+        ok, detail = run_checks(worktree, prepare)
+        if not ok:
+            return False, detail
+        wrong = _out_of_bounds(worktree, task)
+        if wrong:
+            raise Refused(f"its finish command ({' | '.join(prepare)}) changed what the task does not allow: {wrong}. Add it to "
+                          "`allowed` in the task file, or change the command")
+    ok, detail = run_checks(worktree, checks)
     if not ok:
         return False, detail
+    wrong = _out_of_bounds(worktree, task)
+    if wrong:
+        return False, f"after the checks ran: {wrong}. The checks must not leave such a file behind"
 
     files = gate.changed_files(worktree)
     if not files:
@@ -40,7 +61,7 @@ def finish(worktree: str, title: str, checks: list[str], prepare: list[str] = ()
     add = _git(worktree, "add", "-A", "--", *files)
     if add.returncode != 0:
         return False, (add.stdout + add.stderr).strip()
-    commit = _git(worktree, "commit", "-m", title)
+    commit = _git(worktree, "commit", "-m", title, "--", *files)      # and nothing else that was staged meanwhile
     if commit.returncode != 0:
         return False, (commit.stdout + commit.stderr).strip()
     return True, gate.git(worktree, "rev-parse", "HEAD").strip()

@@ -23,6 +23,7 @@ tier: cheap
 Do the thing.
 """
 SLUG = "loop-demo"
+REAL_FINISH = finish.finish                      # the env fixture replaces it
 
 
 def git(root, *args):
@@ -1492,3 +1493,14 @@ def test_a_model_the_settings_leave_out_stops_the_task_before_anything_starts(en
                                     review_text(rec, "NO FINDINGS"), verdict_text(rec, "VERDICT: PASS"))
     assert status == "blocked" and message.startswith("task: ") and (tier or "allows only") in message
     assert rec == calls() and not worktree(env).exists()
+
+
+def test_a_finish_command_out_of_bounds_waits_for_the_user_without_another_worker(env, monkeypatch):
+    monkeypatch.setattr(finish, "finish", REAL_FINISH)
+    Path(env["task"]).write_text(TASK.replace("allowed: *", "allowed: worker.txt").replace(
+        "tier:", "finish: python -c \"open('built.txt', 'w').close()\"\ntier:"), encoding="utf-8")
+    rec = calls()
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", None, worker_ok(rec),
+                                    review_text(rec, "NO FINDINGS"), verdict_text(rec, "VERDICT: PASS"))
+    assert status == "blocked" and "built.txt" in message and "allowed" in message
+    assert message.split(":")[0] not in loop.UNBLOCK_STEPS and len(rec["worker"]) == 1 and rec["verdict"] == []

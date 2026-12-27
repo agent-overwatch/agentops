@@ -476,7 +476,7 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict, base=N
                         problem = _gate_message(report) + _gate_output(report)
                     else:
                         step = "finish"
-                        ok, detail = finish.finish(worktree, task["title"], task["checks"], task["finish"])
+                        ok, detail = finish.finish(worktree, task["title"], task["checks"], task["finish"], task=task)
                         head = _git(worktree, "rev-parse", "HEAD")
                         if not ok:
                             problem = "finish: " + (detail or "failed")
@@ -502,6 +502,8 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict, base=N
         message += publish(worktree, task, verdict_text)
     except _Blocked as exc:
         status, message = "blocked", str(exc)
+    except finish.Refused as exc:                 # the task's own command: not for the worker or a diagnosis
+        status, message = "blocked", f"task: {exc}"
     except Exception as exc:                      # noqa: BLE001 - any failure blocks the loop
         status, message = "blocked", f"{step}: {exc}"
     report = _report(slug, status, message, branch, worktree, findings, verdict_text, repo, task_path, runs,

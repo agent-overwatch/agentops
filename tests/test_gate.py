@@ -55,3 +55,17 @@ def test_overlap_of_file_lists():
     assert gate.overlap(["a.py", "b.py"], ["b.py"]) and gate.overlap(["*.md"], ["docs/*"])
     assert not gate.overlap(["src/a.py"], ["src/b.py"]) and not gate.overlap(["src/*"], ["docs/*"])
     assert not gate.overlap(["src/*.py"], ["src/*.css"]) and not gate.overlap([], ["src/*"])
+
+
+def test_checks_do_not_run_on_a_change_that_is_out_of_bounds(worktree):
+    write(worktree, "other.py")
+    command = "python -c \"open('ran.txt', 'w').close()\""
+    report = gate.run(str(worktree), task(allowed=["app.py"], checks=[command]))
+    assert report["scope"] == ["outside allowed paths: other.py"] and report["ok"] is False
+    assert report["checks"] == [] and not (worktree / "ran.txt").exists()
+
+
+def test_a_renamed_file_counts_under_both_names(worktree):
+    subprocess.run(["git", "-C", str(worktree), "mv", "base.txt", "new.txt"], check=True)
+    report = gate.run(str(worktree), task(allowed=["new.txt"]))
+    assert report["files"] == ["base.txt", "new.txt"] and report["scope"] == ["outside allowed paths: base.txt"]

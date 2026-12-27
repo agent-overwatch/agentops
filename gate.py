@@ -5,7 +5,7 @@
 Checks:
   1. scope:   every changed or new file matches the task's `allowed` globs (and none of `forbidden`)
   2. secrets: no added line looks like a credential
-  3. checks:  every command in the task's `checks` list exits 0 (run inside the worktree)
+  3. checks:  every command in the task's `checks` list exits 0 (run inside the worktree, once 1 and 2 are fine)
 Exit code 0 = all passed. The report lists the changed files, each check's result and the tail of failing output.
 """
 import argparse
@@ -52,14 +52,12 @@ def git(worktree, *args):
 def changed_files(worktree):
     files = []
     for line in git(worktree, "status", "--porcelain", "-uall").splitlines():
-        path = line[3:].strip().strip('"')
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
-        path = path.replace("\\", "/")
-        if (path in IGNORED or path.startswith(IGNORED_PREFIXES) or path.endswith(IGNORED_SUFFIXES)
-                or any(part in path for part in IGNORED_PARTS)):
-            continue
-        files.append(path)
+        for path in line[3:].split(" -> ") if line[0] in "RC" else [line[3:]]:       # a renamed file is gone under its old name
+            path = path.strip().strip('"').replace("\\", "/")
+            if (path in IGNORED or path.startswith(IGNORED_PREFIXES) or path.endswith(IGNORED_SUFFIXES)
+                    or any(part in path for part in IGNORED_PARTS)):
+                continue
+            files.append(path)
     return sorted(set(files))
 
 
@@ -96,24 +94,27 @@ def added_lines(worktree, files):
     return out
 
 
-def run(worktree, task):
-    report = {"task": task["title"], "ok": True, "files": [], "scope": [], "secrets": [], "checks": []}
-    files = changed_files(worktree)
-    report["files"] = files
-    if not files:
-        report["ok"] = False
-        report["scope"].append("no files changed")
+def look(worktree, task):
+    """(changed files, what is out of bounds, what looks like a credential), without running anything."""
+    files, scope, secrets = changed_files(worktree), [], []
     for f in files:
         if matches(f, ALWAYS_FORBIDDEN_UNLIFTABLE) or matches(
                 f, task["forbidden"] + [g for g in ALWAYS_FORBIDDEN if not matches(f, task["allowed"])]):
-            report["scope"].append(f"forbidden: {f}")
+            scope.append(f"forbidden: {f}")
         elif not matches(f, task["allowed"]):
-            report["scope"].append(f"outside allowed paths: {f}")
+            scope.append(f"outside allowed paths: {f}")
     for line in added_lines(worktree, files):
         for p in SECRET_PATTERNS:
             if p.search(line):
-                report["secrets"].append(line.strip()[:120])
-    for cmd in task["checks"]:
+                secrets.append(line.strip()[:120])
+    return files, scope, secrets
+
+
+def run(worktree, task):
+    files, scope, secrets = look(worktree, task)
+    report = {"task": task["title"], "ok": bool(files), "files": files, "scope": scope if files else ["no files changed"],
+              "secrets": secrets, "checks": []}
+    for cmd in task["checks"] if not scope and not secrets else ():      # nothing runs on a change that is out of bounds
         try:
             r = subprocess.run(cmd, shell=True, cwd=worktree, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=900, env=safe_env())

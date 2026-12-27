@@ -61,3 +61,44 @@ def test_empty_after_checks_does_not_commit(repo):
     ok, out = finish.finish(str(repo), "notes", ['python -c "import os; os.remove(\'notes.txt\')"'])
     assert (ok, out) == (False, "nothing to commit")
     assert head_of(repo) == head
+
+
+def task(**more):
+    return {"title": "t", "allowed": ["notes.txt", "VERSION"], "forbidden": [], "checks": [], **more}
+
+
+def makes(path, text="x"):
+    return f'python -c "open(\'{path}\', \'w\').write(\'{text}\')"'
+
+
+def test_a_finish_command_cannot_add_a_file_the_task_does_not_allow(repo):
+    write(repo, "notes.txt", "x\n")
+    head = head_of(repo)
+    with pytest.raises(finish.Refused, match="outside allowed paths: build.txt"):
+        finish.finish(str(repo), "notes", [], [makes("build.txt")], task=task())
+    assert head_of(repo) == head
+
+
+def test_what_the_checks_leave_behind_is_looked_at_too(repo):
+    write(repo, "notes.txt", "x\n")
+    head = head_of(repo)
+    ok, out = finish.finish(str(repo), "notes", [makes("left.txt")], task=task())
+    assert ok is False and "outside allowed paths: left.txt" in out
+    key = "sk-" + "a" * 30
+    os.remove(repo / "left.txt")
+    ok, out = finish.finish(str(repo), "notes", [makes("notes.txt", key)], task=task())
+    assert ok is False and "secret" in out and head_of(repo) == head
+
+
+def test_allowed_finish_changes_are_committed(repo):
+    write(repo, "notes.txt", "x\n")
+    ok, out = finish.finish(str(repo), "notes", [], [makes("VERSION", "1.0.1")], task=task())
+    assert ok and git(repo, "show", "--name-only", "--format=", "HEAD").stdout.split() == ["VERSION", "notes.txt"]
+
+
+def test_what_the_worker_staged_on_the_side_is_not_committed(repo):
+    write(repo, "notes.txt", "x\n")
+    write(repo, ".agentops/prompt.md", "x\n")
+    git(repo, "add", "-f", ".agentops/prompt.md")
+    ok, out = finish.finish(str(repo), "notes", [], task=task())
+    assert ok and git(repo, "show", "--name-only", "--format=", "HEAD").stdout.split() == ["notes.txt"]

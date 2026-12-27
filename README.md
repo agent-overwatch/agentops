@@ -141,7 +141,7 @@ type: development                        # the default; or investigation, suppor
 allowed: src/*, tests/*                  # globs the worker may change (coding only)
 forbidden: src/legacy/*                  # optional, plus the defaults in gate.py
 checks: python -m pytest -q | python -m ruff check .
-finish: python tools/bump_version.py     # optional, runs before the commit
+finish: python tools/bump_version.py     # optional, runs before the commit; may change only files in `allowed`
 tier: cheap                              # free, cheap or strong
 after: earlier-task                      # optional: starts when that is done, with its code or findings
 status: todo                             # hands it to the watcher
