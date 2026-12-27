@@ -8,7 +8,7 @@ import sqlite3
 from hosts import may_open_pr, pr_links
 
 from .claude_code import role, usage_entries
-from .common import (CODING_COMMAND, ISSUE_COMMAND, LOG_LINES, describe, find_issue, folder, issue_link,
+from .common import (CODING_COMMAND, ISSUE_COMMAND, LOG_LINES, describe, find_issue, issue_link, project,
                      readable)
 
 DB = os.path.join(os.path.expanduser("~"), ".local", "share", "opencode", "opencode.db")
@@ -138,7 +138,8 @@ def sessions(hours, now, skip=()):
                                "start": a["start"], "seconds": round((now if what == "working" else seen) - a["start"]),
                                "tools": a["tools"], "usage": usage(a), "handed": a["asked"],
                                "returned": a["say"][:300] if what == "done" else "", "events": a["events"][-8:],
-                               "skills": a["skills"], "report": readable(a["say"])[:2000], "id": child["id"]})
+                               "skills": a["skills"], "report": readable(a["say"])[:2000], "id": child["id"],
+                               "calls": usage_entries(a, row["id"], "planner-helper")})
             if row["id"] in blocked:
                 t = dict(t, stop="tool_use", tool="AskUserQuestion", say=t["say"] or "OpenCode is asking for permission")
             working = now - last < 90 and t["stop"] != "end_turn" and row["id"] not in blocked
@@ -151,7 +152,7 @@ def sessions(hours, now, skip=()):
                 "edits": [], "title": t["title"] or row["id"][:8], "model": t["model"], "agents": agents,
                 "state": "working" if working else "waiting", "events": t["events"][-8:], "last": last,
                 "skills": t["skills"], "harness": "OpenCode", "issue": issue_link(t), "final_review": False,
-                "project": folder(t["cwd"]) if t["cwd"] else "", "transcript": t}
+                "project": project(t["cwd"]), "transcript": t}
         return tasks
     finally:
         db.close()

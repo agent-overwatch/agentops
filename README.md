@@ -59,7 +59,8 @@ one fix round, the gate, `finish` (checks and a commit on the branch) and a fina
 verdict find goes back to the worker, `limits.fix_rounds` times (2), on a stronger tier after the first. `--tier` defaults to the task
 file's tier. `--base` starts from another branch; on a repository with no `origin` the fetch is skipped and the
 checked-out branch is used unless `--base` names one. It prints `ready` (exit 0) or `blocked` (exit 1) and the path
-of its report in `logs/loop-<task>-<time>.md`. Nothing is pushed, merged or changed on `main`.
+of its report in `logs/loop-<task>-<time>.md`. Nothing is pushed, merged or changed on `main`:
+the dashboard's Changes page shows what was made and merges it when you say so.
 
 ## Hand off work
 List the repository that holds the task files under `repos:` in `~/.agentops/config.yaml` and write the task file in
@@ -75,11 +76,19 @@ python loop.py --watch [--every 30] [--max 2] [--max-reading 4]
 It picks up todo files, runs the loop for each coding task and `ask.py` for each question, and writes `done` or `blocked`
 back into the file, with the report in `result`. Files that say `planned`, `done`, `blocked` or `cancelled`, or have no
 `status`, are left alone. Set one back to `todo` to retry: it goes on in the worktree it had. Two coding tasks that may
-change the same files do not run at once. `Ctrl+C` stops the watcher and blocks its children as `stopped`. Add
-`python loop.py --watch` to autostart next to the dashboard, or start it by hand. The dashboard's All tasks page shows
-the files by status, and starts plans.
+change the same files do not run at once. `Ctrl+C` stops the watcher and blocks its children as `stopped`.
+`.\autostart.ps1` makes sign-in shortcuts for the dashboard and for the watcher (minimised). `-NoStart` only creates
+them, `-Folder PATH` puts them elsewhere, and `-Remove` deletes both. The dashboard's All tasks page shows the files by
+status, and starts plans. If the watcher ends while a task still runs, the next one picks up its result. A task that was
+cut off, for example by a restart of the computer, starts again by itself once when the watcher starts, in the worktree it
+had. If it is cut off again, it becomes `blocked` with the reason `interrupted again ...` and waits for you.
 
-The final reviewer puts decisions it needs from you (design, scope) on `QUESTION:` lines, with suggested answers on `OPTION:` lines. To go on after a block:
+To start from an issue or work item, write a draft task file from it first:
+`python from_issue.py --repo C:/path/to/repo --number 12`. It saves the text as a `planned` task with no `allowed` or
+`checks`; read it, add those, then set it to `todo` or start its plan.
+
+The final reviewer settles small open points itself (`DECIDED:` lines) and puts decisions it needs from you on `QUESTION:` lines, with suggested
+answers on `OPTION:` lines; `questions:` in the settings says how much it asks ([details](docs/configuration.md#how-much-it-asks-you)). To go on after a block:
 `python loop.py --repo ... --task ... --resume --notes answer.md` reuses the task's worktree and branch and gives the
 worker your notes first; the rest of the loop runs as usual. The dashboard does this for you (below).
 
@@ -88,7 +97,8 @@ When the loop itself blocks a task at the worker, review, gate, finish or verdic
 the worktree's changes (new files included) and decides whether better notes can fix it. If so it retries the task
 with those notes (`loop.py --resume --notes`) in the same worktree, at most twice; each attempt's sources and answer
 are written to `logs/unblock-<task>-<n>.md`. If notes cannot fix it, or the attempts are used up, the task stays
-blocked with `reason: needs you: ...` and a `QUESTION:` line in its report. Set
+blocked with `reason: needs you: ...`, and a `QUESTION:` line in its report when there is something to answer. A question the final
+review asked you goes straight to you: the diagnosis never answers it. Set
 `unblock_attempts:` (0 to 3, default 2; 0 turns it off) and optionally `unblock_model:` in `~/.agentops/config.yaml`;
 interrupted or stopped tasks, missing `after` files, bad bases and failed fetches are never sent for diagnosis.
 
@@ -117,7 +127,7 @@ sessions you talk to are read from their own transcripts and also count as `plan
 sub-agents as `planner-helper`. The
 dashboard's Spending page and `python usage.py --days 7 [--by role|model|session|task|plan]` show what each used, what was
 actually paid and the list-price estimate. The dashboard shows the same per session, agent, task and plan; a task's
-total covers its coding, reviews and final verdict, and a plan's also the planning. Prices are USD per 1M tokens: Claude models in `prices.json`
+total covers its coding, reviews, final verdict and diagnosis when it was blocked, and a plan's also the planning. Prices are USD per 1M tokens: Claude models in `prices.json`
 (with their `cache_read`, `cache_write` and one-hour `cache_write_1h` prices), OpenRouter models in `models.json` under `prices`. Nothing fetches
 prices, so update those files by hand when a price changes; a model with no entry is never guessed:
 it shows "no price", and a total says how many models it leaves out ("$0.13 + 1 model without a price"). Claude Haiku

@@ -114,10 +114,22 @@ def list_tools(entry, timeout=60):
                 pass
 
 
-def refresh(cfg, path=CACHE):
-    """Asks every registered server for its tools and saves the result. No environment value is written."""
-    servers = {}
+def _cached(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return cache if isinstance(cache, dict) else {}
+
+
+def refresh(cfg, path=None, only=None):
+    """Asks every registered server, or `only` one, for its tools and saves the result. No environment value is written."""
+    path = path or CACHE
+    servers = _cached(path) if only else {}
     for name, server in (cfg.get("mcp_servers") or {}).items():
+        if only and name != only:
+            continue
         at = dt.datetime.now().isoformat(timespec="seconds")
         try:
             tools = list_tools(server.get("entry") or {})
@@ -131,25 +143,23 @@ def refresh(cfg, path=CACHE):
         json.dump(servers, f, indent=2)
 
 
-def view(cfg, path=CACHE):
+def view(cfg, path=None):
     """Every registered server and its cached tools; `allowed` is matched against the settings now."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            cache = json.load(f)
-    except (OSError, ValueError):
-        cache = {}
-    out = []
+    cache, out = _cached(path or CACHE), []
     for name, server in (cfg.get("mcp_servers") or {}).items():
-        record = cache.get(name) if isinstance(cache, dict) else None
+        record, source = cache.get(name), {"from": server["from"]} if server.get("from") else {}
+        if server.get("gone"):
+            out.append({"name": name, "error": "it is not set up there any more", "at": "", "tools": [], **source})
+            continue
         if not isinstance(record, dict):
-            out.append({"name": name, "error": NOT_LISTED, "at": "", "tools": []})
+            out.append({"name": name, "error": NOT_LISTED, "at": "", "tools": [], **source})
             continue
         allow = server.get("allow") or []
         tools = [{"name": str(t.get("name") or ""), "description": str(t.get("description") or ""),
                   "allowed": any(fnmatch.fnmatchcase(str(t.get("name") or ""), pattern) for pattern in allow)}
                  for t in record.get("tools") or [] if isinstance(t, dict)]
         out.append({"name": name, "error": str(record.get("error") or ""), "at": str(record.get("at") or ""),
-                    "tools": tools})
+                    "tools": tools, **source})
     return out
 
 

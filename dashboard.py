@@ -3,6 +3,7 @@ python dashboard.py [port]  ->  http://127.0.0.1:8777"""
 import datetime as dt
 import glob
 import gzip
+import hashlib
 import http.server
 import json
 import os
@@ -14,25 +15,35 @@ import threading
 import time
 import urllib.parse
 
+import changes
 import config
+import decisions
+import finder
 import hosts
 import mcp_tools
 import open_pr
+import own_servers
 import plan
+import projects
+import settings
 import timeline
 import usage
 from adapters import claude_code, opencode
 from adapters.claude_code import TAILS, your_move
-from adapters.common import LOG_LINES, describe, folder, readable
-from taskfile import load_task, set_status
+from adapters.common import describe, folder, readable
+from taskfile import load_task, report_fields, set_status
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = 8777
-BUDGET = config.load()["budget"]   # OpenRouter dollars per day
+BUDGET = config.load()["budget"]   # OpenRouter dollars per day, for when the settings file cannot be read
+FOUND = {"when": 0, "items": [], "missing": []}      # the last scan for skills and documents; kept until the next one
+SHOWN = 60                         # results of a search on the page
 CACHE = {}   # log path -> ((mtime, size), run)
 TOKEN = secrets.token_urlsafe(24)   # only the page this server sends out can stop or start workers
 LIVE_STAGES = ("coding", "answering", "reviewing", "checks", "handing over")
 SLACK = 300   # a worker started this soon after a parallel batch ends is drawn with it
+LOOSE = "standalone-workers"    # the group for runs that no session started
+BOARD_LOCK = threading.Lock()   # one change to logs/board.json at a time
 LOCK = threading.Lock()   # the page and the notifier both read, and tail() keeps a position per file
 # title and text arrive as environment variables, so nothing from a transcript is ever part of the script
 TOAST = """Add-Type -AssemblyName System.Windows.Forms,System.Drawing
@@ -42,6 +53,65 @@ $n.Visible = $true
 $n.ShowBalloonTip(10000, $env:AO_TITLE, $env:AO_TEXT, 'Info')
 Start-Sleep -Seconds 10
 $n.Dispose()"""
+
+
+def board_path():
+    return os.path.join(HERE, "logs", "board.json")
+
+
+def read_board():
+    """What the user put away: `closed` {session id: {title, when}} and `dismissed` {id of what waited: what it asked}."""
+    try:
+        with open(board_path(), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    def table(name, kind):
+        found = data.get(name) if isinstance(data, dict) else None
+        return {k: v for k, v in found.items() if isinstance(v, kind)} if isinstance(found, dict) else {}
+
+    return {"closed": table("closed", dict), "dismissed": table("dismissed", str), "seen": table("seen", str), "aside": table("aside", str)}
+
+
+def save_board(board):
+    os.makedirs(os.path.dirname(board_path()), exist_ok=True)
+    with open(board_path() + ".new", "w", encoding="utf-8") as f:
+        json.dump(board, f, indent=1)
+    os.replace(board_path() + ".new", board_path())
+
+
+def put_away(action, item):
+    """close, reopen and seen (several ids with commas between them), dismiss or restore. It changes only what the page shows: nothing is stopped or deleted."""
+    data = state()              # before the lock: only what the page lists now can be closed or dismissed
+    with BOARD_LOCK:
+        board = read_board()
+        if action == "close":
+            chosen = [t for t in data["tasks"] if t["id"] in item.split(",")]
+            if not chosen:
+                return False, "no such session"
+            board["closed"].update({t["id"]: {"title": t["title"], "when": time.time()} for t in chosen})
+            said = "closed"
+        elif action == "reopen":
+            if not [i for i in item.split(",") if board["closed"].pop(i, None)]:
+                return False, "that session is not closed"
+            said = "reopened"
+        elif action == "seen":
+            known = [i["id"] for i in data["decided"] if i["id"] in item.split(",")]
+            if not known:
+                return False, "that is not in the list any more"
+            board["seen"].update(dict.fromkeys(known, ""))
+            said = f"{len(known)} put away"
+        elif action == "dismiss":
+            waits = dict.fromkeys(data["timeline"]["asking"], "") | {t["id"]: t["asks"] for t in data["tasks"] if t["urgent"]}
+            if item not in waits:
+                return False, "nothing is waiting under that name"
+            board["dismissed"][item] = waits[item]
+            said = "dismissed"
+        else:
+            board["dismissed"] = {}
+            said = f"{data['dismissed']} shown again"
+        save_board(board)
+    return True, said
 
 
 def opened_documents(tool_input):
@@ -148,23 +218,53 @@ def blocked_tasks(hours=72):
         path = os.path.join(HERE, "logs", rid + ".md")
         with open(path, encoding="utf-8", errors="replace") as f:
             text = f.read()
-        fields = dict(re.findall(r"^- (status|worktree|repo|task): `?\**(.*?)\**`?$", text, re.M))
+        fields = report_fields(text)
         message = re.search(r"^- message: (.*?)\n- branch: ", text, re.S | re.M)
         if (fields.get("status") != "blocked" or not message or not os.path.isdir(fields.get("worktree", ""))
                 or not os.path.isdir(fields.get("repo", "")) or not os.path.isfile(fields.get("task", ""))):
             continue
         try:
-            title = load_task(fields["task"])["title"]
+            task = load_task(fields["task"])
         except Exception:                   # noqa: BLE001 - a broken task file still shows, by its file name
-            title = os.path.basename(fields["task"])
+            task = {"title": os.path.basename(fields["task"]), "status": "", "from": ""}
+        if task["status"] not in ("", "blocked"):       # it went on since: running again, done or cancelled
+            continue
         questions = re.findall(r"^[\s>*-]*QUESTION:\**\s*(.+)$", text, re.M)
-        out.append({"id": rid, "title": title, "message": message.group(1).strip()[:6000],
+        out.append({"id": rid, "title": task["title"], "session": task["from"], "message": message.group(1).strip()[:6000],
                     "questions": list(dict.fromkeys(q.strip() for q in questions))[:10],
                     "options": list(dict.fromkeys(o.strip() for o in re.findall(
                         r"^[\s>*-]*OPTION:\**\s*(.+)$", text, re.M)))[:4],
                     "repo": fields["repo"], "task": fields["task"], "worktree": fields["worktree"],
                     "when": os.path.getmtime(path)})
     return sorted(out, key=lambda b: b["when"], reverse=True)
+
+
+def decided_for_user(seen, closed, hours=72):
+    """What reviewers settled without asking, newest first: their DECIDED lines, and the questions of a change that passed as it
+    is (no answer)."""
+    out = {}
+    paths = sorted(glob.glob(os.path.join(HERE, "logs", "loop-*.md")), key=os.path.getmtime, reverse=True)
+    for path in paths:
+        if time.time() - os.path.getmtime(path) > hours * 3600:
+            break
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        fields, verdict = report_fields(text), text.partition("\n## Verdict\n")[2]
+        verdict, _, made = verdict.partition("\n## Decided for the user\n")
+        found = decisions.decided(made) + [(q, "") for q in decisions.questions(verdict) if fields.get("status") == "ready"]
+        if not found or not os.path.isfile(fields.get("task", "")):
+            continue
+        try:
+            task = load_task(fields["task"])
+        except Exception:                   # noqa: BLE001 - a task file somebody broke since
+            continue
+        for question, answer in found:
+            key = usage.task_key(fields["task"]), question
+            item = hashlib.sha1("\n".join(key).encode()).hexdigest()[:16]
+            if item not in seen and task["from"] not in closed:
+                out.setdefault(key, {"id": item, "title": task["title"], "question": question, "answer": answer,
+                                     "task": fields["task"], "when": os.path.getmtime(path)})
+    return list(out.values())
 
 
 def loop_reports(hours=72):
@@ -214,6 +314,44 @@ def pipeline(task):
     return at(1 if task["coded"] or coders else None, "idle")
 
 
+def stages(task):
+    """The stages of a session's line, each with what it opens: the log of the latest agent there, the session's own log
+    where Claude did it, or the pull request. [] for a session without code work."""
+    now, kind = task["pipeline"]["stage"], task["pipeline"]["kind"]
+    if now is None:
+        return []
+    last = {a["role"]: a.get("id") for a in sorted(task["agents"], key=lambda a: a["start"])}
+    opens = [task["id"], last.get("Coding") or (task["id"] if task["coded"] else None),
+             last.get("Reviews") or (task["id"] if now == 2 else None), last.get("Coding"), None]
+    out = []
+    for i, name in enumerate(("Plan", "Code", "Review", "Checks", "PR")):
+        state = "done" if i < now or i == now and kind in ("idle", "pr") else "todo" if i > now else \
+            "failed" if kind == "failed" else "live"
+        if state == "done" and not opens[i] and name != "PR":
+            state = "todo"              # the session went past it: nothing was reviewed or checked here
+        out.append({"name": name, "state": state, "id": opens[i]})
+    if task["prs"]:
+        out[4]["url"] = task["prs"][-1]["url"]
+    return out
+
+
+def settle(lane, task_file):
+    """A lane at rest ends as its task file says; the last run alone cannot tell that the final check passed."""
+    if lane["live"]:
+        return
+    try:
+        status = load_task(task_file)["status"]
+    except (OSError, UnicodeDecodeError, ValueError):
+        return
+    lane["state"], lane["kind"] = {
+        "done": ("done", "done"), "blocked": ("needs you", "waiting"), "cancelled": ("cancelled", "idle"),
+        "todo": ("queued", "idle"), "running": ("working", "coding"), "diagnosing": ("working", "coding"),
+    }.get(status, (lane["state"], lane["kind"]))
+    if status == "done":                # the final check read the last fix, so no round is open any more
+        for step in lane["steps"]:
+            step["state"] = "done" if step["id"] else step["state"]
+
+
 def gist(title, report=""):
     """What a worker does, in plain words: its task title without the "Project 05 -" prefix, or once it has
     reported, the first line of its summary that says more than "Done" or "checks pass" and names no code."""
@@ -228,13 +366,13 @@ def gist(title, report=""):
 
 
 def lanes(agents, grouped=False):
-    """One lane per folder when a session's latest worker runs overlap (give or take SLACK seconds);
-    [] for a single track."""
+    """One lane per folder: the latest runs, with those that overlap them (give or take SLACK seconds), or every folder
+    when `grouped`."""
     def detail(agent):
         role, state = agent["role"], agent["state"]
         if role == "Reviews":
             return 2, ("reviewing", "reviewing") if state == "reviewing" else ("idle", "reviewed")
-        if state in ("coding", "handing over"):
+        if state in ("coding", "answering", "handing over"):
             return 1, ("coding", state)
         if state == "checks":
             return 3, ("checks", "checks")
@@ -248,7 +386,7 @@ def lanes(agents, grouped=False):
 
     groups = {}
     for a in agents:
-        if a["role"] in ("Coding", "Reviews") and "worktree" in a:
+        if "worktree" in a:                                      # a worker's run, not a subagent of the session
             groups.setdefault(a["worktree"], []).append(a)
     windows = []
     for worktree, group in groups.items():
@@ -263,21 +401,39 @@ def lanes(agents, grouped=False):
             clusters.append([window])
     if grouped and windows:
         clusters = [windows]
-    if not clusters or len(clusters[-1]) < 2:
+    if not clusters:
         return []
+
+    def steps(coder, review):
+        """Code, Review and Checks, or Answer and Review for a question, each with the run whose log shows it."""
+        done, failed = coder and coder["state"], ("failed", "stopped")
+        code = "todo" if not coder else "live" if done in ("coding", "answering", "handing over") else "failed" if done in failed else "done"
+        check = {"passed": "done", "checks": "live", "checks failed": "failed"}.get(done, "todo")
+        read = "todo" if not review or coder and coder["start"] > review["start"] else \
+            "live" if review["state"] == "reviewing" else "failed" if review["state"] in failed else "done"
+        asked = coder and coder["role"] == "Helpers"
+        out = [{"name": "Answer" if asked else "Code", "state": code, "id": (coder or {}).get("id")},
+               {"name": "Review", "state": read, "id": (review or {}).get("id")}]
+        return out if asked else out + [{"name": "Checks", "state": check, "id": coder.get("id") if check != "todo" else None}]
+
     out = []
     for _, _, worktree, group in clusters[-1]:
         group.sort(key=lambda a: a["start"])
         last = group[-1]
-        coders = [a for a in group if a["role"] == "Coding"]
+        coders = [a for a in group if a["role"] == "Coding"] or [a for a in group if a["role"] == "Helpers"]
         last_coder = coders[-1] if coders else None
+        reviews = [a for a in group if a["role"] == "Reviews"]
         stage, (kind, state) = detail(last)
+        title = (last_coder or last).get("title") or ""
+        if last_coder and last_coder["role"] == "Helpers":       # ask.py titles it "<type>: <question>"
+            title = re.sub(r"^[\w-]+: ", "", title)
+            state = last_coder["state"] if state == "reviewed" else state
         out.append({
             "name": (last_coder.get("task") if last_coder else "") or re.split(r"[\\/]", worktree)[-1],
             "model": (last_coder or last)["model"],
             "summary": (last_coder or last).get("summary") or "",
-            "title": gist((last_coder or last).get("title") or ""),
-            "state": state, "stage": stage, "kind": kind,
+            "title": gist(title),
+            "state": state, "stage": stage, "kind": kind, "steps": steps(last_coder, reviews[-1] if reviews else None),
             "cost": round(sum(a["cost"] for a in group), 4),
             "rounds": sum(bool(a.get("revision")) for a in coders),
             "live": any(a["state"] in ("working", *LIVE_STAGES) for a in group),
@@ -334,6 +490,18 @@ def handovers(runs, edits, limit=40):
     return sorted(out, key=lambda h: h["when"], reverse=True)[:limit]
 
 
+WORK = {"planner": "Planning", "planner-helper": "Subagents", "coder": "Coding", "reviewer": "Review",
+        "final": "Final review", "unblock": "Diagnosis"}       # usage roles in the order the work happens
+
+
+def costs(records):
+    """What each kind of work would cost at list price, also where a subscription covers it."""
+    roles = sorted({r.get("role") or "" for r in records},
+                   key=lambda role: (list(WORK).index(role) if role in WORK else len(WORK), role))
+    return [{"name": WORK.get(role) or role.capitalize() or "Other",
+             "list_label": usage.spent([r for r in records if (r.get("role") or "") == role])["list_label"]} for role in roles]
+
+
 def add_claude(totals, t):
     row = totals.setdefault(t["model"], {"out": 0, "in": 0})
     row["out"] += sum(t["out"].values())
@@ -344,12 +512,22 @@ def agent_log(agent_id):
     """The last lines of one agent's log. The id is only compared, never used as a path."""
     for path in glob.glob(os.path.join(HERE, "logs", "*.jsonl")):
         if os.path.basename(path) == agent_id + ".jsonl":
-            return parse(path, LOG_LINES)["events"]
+            return parse(path, 5000)["events"]
     if agent_id in opencode.CACHE:
         return opencode.log(agent_id)
     with LOCK:
         return next((list(t["events"]) for path, t in TAILS.items()
                      if os.path.basename(path) == agent_id + ".jsonl"), [])
+
+
+def agent_result(agent_id):
+    """What the gate and the checks said about a worker's run, "" when it has none. The id is only compared."""
+    for path in glob.glob(os.path.join(HERE, "logs", "*.result.md")):
+        if os.path.basename(path) == agent_id + ".result.md":
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read().partition("\n## Gate")[2].partition("\n## Worker summary")[0]
+            return re.sub(r"(?m)^## ", "", "Gate" + text).strip()[:8000] if text else ""
+    return ""
 
 
 def _inside_logs(path):
@@ -412,6 +590,8 @@ def state(hours=24):
 
 def read_state(hours):
     now = time.time()
+    board = read_board()
+    closed, dismissed = board["closed"], board["dismissed"]
     runs = []
     for path in glob.glob(os.path.join(HERE, "logs", "*.jsonl")):
         if os.path.basename(path) == "usage.jsonl":     # a record per model call, not a worker run
@@ -477,7 +657,10 @@ def read_state(hours):
                 row["cost"] += m["cost"]
                 row["runs"] += 1
         batch = batches.get(run["id"])
-        key, title = batch or ("standalone-workers", "Workers with no Claude session recorded")
+        key, title = batch or (LOOSE, "Workers with no Claude session recorded")
+        if not batch and run["session"] not in tasks and (
+                run["session"] in closed or LOOSE in closed and run["start"] <= closed[LOOSE].get("when", 0)):
+            continue            # closing this group puts away the runs it had; later ones start a new one
         task = tasks.get(key) if batch else (tasks.get(run["session"]) or tasks.get(key))
         if task is None:
             # The group ID opens the pipeline. Individual run IDs still resolve logs.
@@ -488,7 +671,7 @@ def read_state(hours):
                 "final_review": False, "project": title if batch else "", "grouped": bool(batch),
                 "coded": False, "transcript": None, "cost": 0.0, "tokens": 0,
                 "used": [], "runs": [], "edits": []}
-        if batch or key == "standalone-workers" and task is tasks.get(key):
+        if batch or key == LOOSE and task is tasks.get(key):
             if live:
                 task["state"] = "working"
             task["events"] = [a["title"] + " - " + a["state"] for a in task["agents"]] + [run["title"] + " - " + what]
@@ -510,8 +693,13 @@ def read_state(hours):
             "handed": "folder " + re.split(r"[\\/]", run["worktree"])[-1], "returned": run["said"] if not live else "",
             "events": run["events"], "skills": run["skills"], "given": run["given"], "opened": run["opened"], "id": run["id"], "report": readable(run["report"]),
             "can_stop": live and bool(run.get("pid")), "can_rerun": can_rerun(run, what),
-            "can_pr": not task["prs"] and open_pr.waiting(run["worktree"]),
+            "can_pr": bool(not task["prs"] and open_pr.waiting(run["worktree"]) and changes.open_here(run["worktree"])),
+            "change": os.path.splitext(os.path.basename(open_pr._marker(run["worktree"])))[0],
             "can_fix": can_fix(run, what)})
+    for key in closed:
+        if key != LOOSE:
+            tasks.pop(key, None)
+    put = 0                                              # how much of what was dismissed would show otherwise
     for key, task in tasks.items():
         task["agents"].sort(key=lambda a: a["start"])
         busy = sum(a["state"] in ("working", *LIVE_STAGES) for a in task["agents"])
@@ -521,18 +709,31 @@ def read_state(hours):
         task["turn"] = t and (t.get("turn") or t["start"])       # OpenCode sessions do not date the last request
         task["kinds"] = sorted({a["kind"] for a in task["agents"] if a.get("kind")})   # Claude subagents have none
         task["handovers"] = handovers(task.pop("runs"), task.pop("edits"))
-        task["usage_total"] = usage.spent([r for r in all_usage if r.get("session") == key]      # else: its workers' runs
-                                          or [r for a in task["agents"] for r in by_run.get(a.get("id"), [])])
+        calls = ([r for r in all_usage if r.get("session") == key]      # else: its workers' runs
+                 or [r for a in task["agents"] for r in by_run.get(a.get("id"), [])])
+        task["usage_total"], task["costs"] = usage.spent(calls), costs(calls)
+        for a in task["agents"]:
+            if "calls" in a:                             # a subagent: its tokens come from its transcript
+                a["spent"] = usage.spent(usage.planner([{"harness": task["harness"], "usage": a.pop("calls")}]))
         names = {"app": "OpenCode", "agent": "OpenCode"} if task.get("harness") == "OpenCode" else {}
         task["urgent"], task["you"] = (your_move(t, task["state"] == "working", now - task["last"], busy, **names) if t
                                        else (False, "Nothing"))
+        task["asks"] = hashlib.sha1((task["you"] + (t["say"] if t else "")).encode()).hexdigest()[:12] if task["urgent"] else ""
+        if task["urgent"] and dismissed.get(key) == task["asks"]:
+            task["urgent"], put = False, put + 1
         task["action"] = action_summary(t["say"]) if task["urgent"] else None
         task["pipeline"] = pipeline(task)
+        task["stages"] = stages(dict(task, id=key))
         task["lanes"] = lanes(task["agents"], task.get("grouped", False))
-        for lane in task["lanes"]:           # by task, so the final verdict counts; by run, for older review records
-            file, ids = usage.task_key(lane.pop("task_file")), set(lane.pop("runs"))
-            lane["spent"] = usage.spent([r for r in all_usage if file and usage.task_key(r.get("task")) == file
-                                         or r.get("run") and os.path.basename(r["run"]).removesuffix(".jsonl") in ids])
+        latest = {i for lane in task["lanes"] for i in lane["runs"]}
+        task["earlier"] = [lane for lane in lanes(task["agents"], True) if not latest.intersection(lane["runs"])]
+        for lane in task["lanes"] + task["earlier"]:     # by task, so the final verdict counts; by run, for older review records
+            file, ids = lane.pop("task_file"), set(lane["runs"])
+            settle(lane, file)
+            file = usage.task_key(file)
+            calls = [r for r in all_usage if file and usage.task_key(r.get("task")) == file
+                     or r.get("run") and os.path.basename(r["run"]).removesuffix(".jsonl") in ids]
+            lane["spent"], lane["costs"] = usage.spent(calls), costs(calls)
     for key, task in tasks.items():
         if not task.get("grouped") or not re.fullmatch(r"[a-zA-Z0-9_-]+", key):
             continue
@@ -554,16 +755,27 @@ def read_state(hours):
         panels[name] = {"rows": rows, "total": usage.totals(rows)}
     try:
         cfg = config.load()
+        budget = cfg.get("budget", BUDGET)
         repos, settings_error = cfg.get("repos"), "\n".join(cfg.get("warnings", []))
         types = ["development", *cfg.get("task_types", {})]
         mcp = mcp_tools.view(cfg)
     except Exception as e:              # noqa: BLE001 - a broken settings file must not blank the board
-        repos, settings_error, mcp, types = {}, str(e), [], ["development"]
-    listed, blocked, files = [dict(v, id=k) for k, v in order], blocked_tasks(), taskfiles(repos, all_usage)
-    return {"tasks": listed, "today": spent, "budget": BUDGET, "workers": workers,
-            "claude": claude, "usage": panels, "mcp": mcp, "blocked": blocked, "taskfiles": files,
-            "timeline": timeline.build(listed, files, blocked, loop_reports(), now),
-            "settings_error": settings_error, "repos": list(repos or {}), "types": types}
+        repos, settings_error, mcp, types, budget = {}, str(e), [], ["development"], BUDGET
+    try:
+        shown = settings.view()
+    except Exception as e:              # noqa: BLE001 - nor may a repository's own settings being wrong
+        # a broken file raises the same message from both calls: show it once
+        shown, settings_error = None, "\n".join(dict.fromkeys(filter(None, [settings_error, str(e)])))
+    listed, blocked = [dict(v, id=k) for k, v in order], [b for b in blocked_tasks() if b["session"] not in closed]
+    files = taskfiles(repos, all_usage)
+    line = timeline.build(listed, [f for f in files if f["from"] not in closed], blocked, loop_reports(), now, dismissed)
+    return {"tasks": listed, "dismissed": put + line["dismissed"],
+            "closed": sorted(({"id": k, "title": str(c.get("title") or k), "when": c.get("when") or 0}
+                              for k, c in closed.items()), key=lambda c: c["when"], reverse=True),
+            "today": spent, "budget": budget, "workers": workers, "claude": claude, "usage": panels, "mcp": mcp,
+            "decided": decided_for_user(board["seen"], closed), "blocked": [b for b in blocked if b["id"] not in dismissed], "taskfiles": files, "timeline": line,
+            "settings_error": settings_error, "settings": shown, "repos": list(repos or {}),
+            "types": types, "watcher": watcher_status()}
 
 
 with open(os.path.join(HERE, "dashboard.html"), encoding="utf-8") as _page:
@@ -613,14 +825,29 @@ def python_exe():
     return re.sub(r"pythonw(\.exe)?$", r"python\1", sys.executable, flags=re.I)
 
 
-def watcher_running():
-    try:
-        with open(os.path.join(HERE, "logs", "watch.lock"), encoding="utf-8") as f:
-            pid = int(f.read().strip())
-    except (OSError, ValueError):
-        return False
+WATCH_TTL = 3          # seconds one look at the lock is reused: the page and the notifier ask often
+_WATCH = [0.0, False]  # (when it was looked, whether the watcher ran)
+
+
+def look_watcher():
+    """Whether a watcher holds logs/watch.lock right now."""
     import loop                     # only here: it pulls in the whole pipeline
-    return loop._pid_running(pid)
+    return loop.watcher_alive(os.path.join(HERE, "logs", "watch.lock"))
+
+
+def watcher_running():
+    """Whether a watcher holds its lock right now: a fresh look, for what a request does after reading the state."""
+    return look_watcher()
+
+
+def watcher_status():
+    """Whether the watcher runs, as reading the state sees it. One look at the lock serves every reading for a few
+    seconds, also between the page and the watcher's own loop, so a refresh does not take the lock again nor make a
+    starting watcher use up its three tries."""
+    now = time.time()
+    if now - _WATCH[0] >= WATCH_TTL:
+        _WATCH[0], _WATCH[1] = now, look_watcher()
+    return _WATCH[1]
 
 
 def answer(report_id, text):
@@ -654,6 +881,122 @@ def answer(report_id, text):
                       "--resume", "--notes", notes], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return True, "continuing with your answer"
+
+
+def change_decision(item_id, text):
+    """The user wants something else than what was decided: a small task of its own, which starts from that task's code."""
+    seen = read_board()
+    item = next((i for i in decided_for_user(seen["seen"], seen["closed"]) if i["id"] == item_id), None)
+    text = (text or "").strip()
+    if item is None:
+        return False, "that is not in the list any more"
+    if not text:
+        return False, "write what it should be first"
+    if len(text) > 8000:
+        return False, "keep it under 8,000 characters"
+    watched = {usage.task_key(p) for p in task_paths(config.load().get("repos")).values()}
+    if usage.task_key(item["task"]) not in watched:
+        return False, "the watcher does not look at that repository: add it in Settings first"
+    ok, message = follow_up(item["task"], item["question"], f"An earlier task settled something by itself, and the user wants it different.\n\n"
+                            f"The question: {item['question']}\nWhat was chosen: {item['answer'] or 'it was left as it was'}", text)
+    if ok:
+        with BOARD_LOCK:
+            board = read_board()
+            board["seen"][item_id] = ""
+            save_board(board)
+    return ok, message
+
+
+def follow_up(task_file, title, background, text):
+    """Writes a small task that starts from an earlier one's code, with the same files, checks and tier. Returns (ok, message)."""
+    task, (folder, name) = load_task(task_file), os.path.split(task_file[:-len(".md")])
+    line = lambda v: " ".join(v.replace("---", "-").split())
+    header = {"title": line(f"Change: {title}")[:200], "allowed": ", ".join(task["allowed"]),
+              "forbidden": ", ".join(task["forbidden"]), "checks": " | ".join(task["checks"]), "finish": " | ".join(task["finish"]),
+              "tier": task["tier"], "base": task["base"], "after": name if task["status"] else "", "status": "todo", "from": "dashboard"}
+    body = (f"{background}\n\n## What the user wants\n\n{text}\n\n"
+            f"Change only what this needs, with its tests and documents.\n\n## The earlier task, for background\n\n{task['body']}\n")
+    for n in range(1, 100):
+        path = os.path.join(folder, f"{name}-change{'' if n == 1 else f'-{n}'}.md")
+        try:
+            with open(path, "x", encoding="utf-8", newline="") as f:
+                f.write("---\n" + "".join(f"{k}: {v}\n" for k, v in header.items() if v) + "---\n\n" + body)
+            break
+        except FileExistsError:
+            continue
+    else:
+        return False, "there are too many changes of that task already"
+    return True, "created " + os.path.basename(path) + ("" if watcher_running() else
+                                                        " (no watcher is running: start python loop.py --watch)")
+
+
+def finished_change(action, item_id, text, value):
+    """The Changes page: the ready changes of the repositories in the settings. An id is only compared with the ones listed."""
+    repos = config.load().get("repos")
+    items, aside = changes.listing(repos), read_board()["aside"]
+    if action == "changes":
+        return True, [dict({k: i[k] for k in ("id", "repo", "title", "branch", "into", "when", "stale", "pull_request", "can_pr")},
+                           aside=i["id"] in aside) for i in items]
+    item = next((i for i in items if i["id"] == item_id), None)
+    if not item:
+        return False, "that change is not in the list any more"
+    if action == "read_change":
+        return True, changes.view(item)
+    if action == "merge_change":
+        return True, changes.merge(dict(item, into=str(value or "")))
+    if action == "change_pr":
+        return True, open_pr.open_pr(item["worktree"])
+    if action == "open_folder":
+        changes.show_folder(item["worktree"])
+        return True, "opened"
+    if action == "aside":
+        with BOARD_LOCK:
+            board = read_board()
+            if board["aside"].pop(item_id, None) is None:
+                board["aside"][item_id] = item["title"]
+            save_board(board)
+        return True, "put aside" if item_id not in aside else "back in the list"
+    if action == "fit_change":
+        return fit_change(repos, item)
+    text = (text or "").strip()                               # ask_change
+    if not text or len(text) > 8000:
+        return False, "keep it under 8,000 characters" if text else "write what should be different first"
+    owner = task_of(repos, item)
+    return follow_up(owner, item["title"], "An earlier task is finished, and the user wants something about it different.", text)
+
+
+def task_of(repos, item):
+    """The task file a finished change came from, when the watcher would start a task beside it."""
+    owner = hosts.git(item["folder"], "config", "--get", f"branch.{item['branch']}.agentopsTask")
+    if not owner or usage.task_key(owner) not in {usage.task_key(p) for p in task_paths(repos).values()}:
+        raise ValueError("its task file is not in a folder the watcher looks at")
+    return owner
+
+
+def fit_change(repos, item):
+    """A change that clashes with what was merged meanwhile: a joining task puts it on the branch as it is now."""
+    found, owner = changes.view(item), task_of(repos, item)
+    if not found["clashes"]:
+        return False, "it fits already: merge it"
+    task, path = load_task(owner), owner[:-len(".md")] + "-fit.md"
+    if task["status"] != "done":
+        return False, f"its task is {task['status'] or 'not started'}, not done"
+    line = lambda v: " ".join(v.replace("---", "-").split())
+    header = {"title": line(f"Fit into {item['into']}: {item['title']}")[:200], "type": "join",
+              "allowed": ", ".join(dict.fromkeys([*task["allowed"], *(f["path"] for f in found["files"])])),
+              "forbidden": ", ".join(task["forbidden"]), "checks": " | ".join(task["checks"]), "finish": " | ".join(task["finish"]),
+              "tier": task["tier"], "base": item["into"], "after": os.path.basename(owner)[:-len(".md")], "status": "todo", "from": "dashboard"}
+    try:
+        with open(path, "x", encoding="utf-8", newline="") as f:
+            f.write("---\n" + "".join(f"{k}: {v}\n" for k, v in header.items() if v) + "---\n\n"
+                    f"{item['into']} changed since this change was made. Put both together, so that what each of them does still works.\n"
+                    f"\n## The change\n\n{task['body']}\n")
+    except FileExistsError:
+        return False, f"{os.path.basename(path)} is there already: see All tasks"
+    return True, "created " + os.path.basename(path)
+
+
+CHANGES = ("changes", "read_change", "merge_change", "fit_change", "change_pr", "open_folder", "aside", "ask_change")
 
 
 def task_kinds():
@@ -698,11 +1041,112 @@ def new_task(repos, repo, name, title, allowed, checks, tier, body, kind="develo
                                               " (no watcher is running: start python loop.py --watch)")
 
 
+def library(action, path, text, fields):
+    """The Skills page. Only what the last scan found can be read or used: a path from the page is just compared."""
+    if action == "scan":
+        got = finder.scan(config.load(""))
+        FOUND.update(got, when=time.time())
+    if action in ("scan", "search"):
+        items, places, only = finder.search(FOUND["items"], (text or "")[:200]), {}, fields.get("value")
+        place = lambda item: item["source"] if item["kind"] == "skill" else "Documents"
+        for name in [place(i) for i in FOUND["items"]]:                # in the order of the scan, however the results are ranked
+            places.setdefault(name, 0)
+        for item in items:
+            places[place(item)] += 1
+        items = [i for i in items if not only or place(i) == only]
+        return True, dict(FOUND, items=items[:SHOWN], fits=len(items), all=len(FOUND["items"]),
+                          places=[[name, count] for name, count in places.items() if count])
+    item = next((i for i in FOUND["items"] if i["path"] == path), None)
+    if not item:
+        return False, "that is not in the last scan: scan again"
+    if action == "read_item":
+        return True, {"text": finder.text(item)}
+    return True, finder.use(item, str(fields.get("value") or ""), fields.get("repo") or None, fields.get("stamp"))
+
+
+def look_folder(path):
+    """What adding this folder would do, for the question before it."""
+    found, repos = projects.look(path), config.load("")["repos"]
+    same = lambda p: os.path.normcase(os.path.realpath(p)) == os.path.normcase(os.path.realpath(found["path"]))
+    name, n = found["name"], 1
+    while found["name"] in repos:
+        found["name"], n = f"{name}-{n + 1}", n + 1
+    todo = 0
+    for file in glob.glob(os.path.join(glob.escape(found["path"]), "tasks", "**", "*.md"), recursive=True):
+        try:
+            todo += load_task(file)["status"] == "todo"
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+    return dict(found, todo=todo, known=next((n for n, r in repos.items() if same(r["path"])), ""))
+
+
+def change_settings(action, name, fields):
+    """The Settings page. settings.py decides what can be changed and checks it first."""
+    stamp = fields.get("stamp")
+    if action == "own_servers":
+        used = config.load("")["mcp_servers"]
+        return True, [dict(s, used=s["name"] in used) for s in own_servers.listing()]
+    if action in ("use_server", "list_tools"):
+        if action == "use_server":
+            settings.use_server(name, str(fields.get("value") or ""), stamp)
+        cfg = config.load("")
+        if name not in cfg["mcp_servers"]:
+            return False, "no such tool server"
+        mcp_tools.refresh(cfg, only=name)
+        found = next(s for s in mcp_tools.view(cfg) if s["name"] == name)
+        return True, found["error"] or f"{name} has {len(found['tools'])} tools: switch on the ones it may use"
+    if action == "drop_server":
+        settings.drop_server(name, stamp)
+        return True, f"{name} taken out"
+    if action == "allow_tool":
+        settings.allow_tool(name, str(fields.get("value") or ""), stamp)
+        return True, "saved"
+    if action == "pick_folder":
+        return True, {"path": projects.pick(str(fields.get("value") or ""))}
+    if action == "look_folder":
+        return True, look_folder(str(fields.get("value") or ""))
+    if action == "add_repo":
+        settings.check_repo(name)                               # before git is set up for nothing
+        found = projects.look(str(fields.get("value") or ""))
+        if found["state"] != "ready":
+            if fields.get("setup") is not True:
+                return False, "that folder is not a git project with a commit yet"
+            projects.setup(found["path"])
+        settings.add_repo(name, found["path"], stamp)
+        return True, f"{name} added"
+    if action == "remove_repo":
+        settings.remove_repo(name, stamp)
+        return True, f"{name} removed from the settings"
+    if "value" not in fields:
+        return False, "nothing to save"
+    settings.change(name, fields["value"], fields.get("repo") or None, stamp)
+    return True, "saved"
+
+
 def act(action, run_id, text=None, **fields):
-    """Stops or re-runs one worker run, answers a blocked task, or works the Tasks panel and New task form.
+    """Stops or re-runs one worker run, answers a blocked task, or works the Tasks tab and its New task form.
     Returns (ok, message). Ids are only compared against ids the server lists itself, never used as a path."""
+    if action in ("close", "reopen", "dismiss", "restore", "seen"):
+        return put_away(action, run_id)
+    if action == "change":
+        return change_decision(run_id, text)
+    if action in CHANGES:
+        try:
+            return finished_change(action, run_id, text, fields.get("value"))
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            return False, str(exc)
+    if action in ("setting", "add_repo", "remove_repo", "pick_folder", "look_folder", "own_servers", "use_server", "drop_server", "list_tools",
+                  "allow_tool", "scan", "search", "read_item", "use_item"):
+        try:
+            return (change_settings(action, run_id, fields) if action not in ("scan", "search", "read_item", "use_item")
+                    else library(action, run_id, text, fields))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return False, str(exc).replace(f"{config.PATH}: ", "")
     if action == "answer":
         return answer(run_id, text)
+    if action == "retry" and "," in run_id:              # one problem that stopped several tasks
+        done = [act("retry", one)[0] for one in run_id.split(",")]
+        return any(done), f"{sum(done)} of {len(done)} queued for the watcher"
     if action in ("retry", "cancel", "start"):
         path = task_paths(config.load().get("repos")).get(run_id)
         if not path:
@@ -791,30 +1235,77 @@ def new_alerts(tasks, seen):
     return out
 
 
+class Popups:
+    """A question pops up at once, several at one time as one notification. A task that stopped without a question can wait: those
+    are told together, at most once in half an hour. What already waited at the start is not news."""
+    EVERY = 1800
+
+    def __init__(self, data):
+        self.sessions, self.told, self.held = {}, -self.EVERY, []
+        new_alerts(data["tasks"], self.sessions)
+        self.known = {r["hide"] for r in self._rows(data)}
+
+    @staticmethod
+    def _rows(data):
+        rows = [*data["timeline"]["questions"], *(r for g in data["timeline"]["later"] for r in g["rows"])]
+        return [r for r in rows if r["act"]["kind"] in ("answer", "retry")]
+
+    def look(self, data, now):
+        rows = self._rows(data)
+        new = [r for r in rows if r["hide"] not in self.known]
+        self.known.update(r["hide"] for r in new)
+        asks = new_alerts(data["tasks"], self.sessions) + [
+            (r["title"], r["act"]["questions"][0]) for r in new if r["act"].get("questions")]
+        if len(asks) == 1:
+            notify("A question for you", ": ".join(asks[0]))
+        elif asks:
+            notify(f"{len(asks)} questions for you", ", ".join(title for title, _ in asks))
+        self.held += [r["hide"] for r in new if not r["act"].get("questions")]
+        held = [r["title"] for r in rows if r["hide"] in self.held]
+        if held and now - self.told >= self.EVERY:
+            self.told, self.held = now, []
+            notify("Stopped, no hurry", ", ".join(held) + ". Look when you have time.")
+
+
 def notify(title, text):
     subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command", TOAST],
                      env=dict(os.environ, AO_TITLE=title[:60], AO_TEXT=text[:200]),
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
+class WatcherNotice:
+    """Notifies once when the watcher goes from running to stopped. A dashboard that starts while it is already
+    stopped says nothing, a restart takes a moment so two stopped looks in a row are needed, and after one notice
+    nothing more is said until a look finds it running again."""
+    def __init__(self):
+        self.running = None     # None until the first look
+        self.missed = 0
+
+    def look(self, running):
+        if running:
+            self.running, self.missed = True, 0
+        elif self.running:
+            self.missed += 1
+            if self.missed >= 2:
+                self.running, self.missed = False, 0
+                notify("Watcher stopped", "Queued tasks wait for a watcher: start python loop.py --watch.")
+
+
 def watch(every=5):
-    seen, warned = {}, None
+    warned = None
+    notice = WatcherNotice()
     first = state()
-    new_alerts(first["tasks"], seen)      # what was already waiting at startup is not news
-    stuck = {b["id"] for b in first["blocked"]}
+    notice.look(first["watcher"])         # what was already stopped at startup is not news
+    popups = Popups(first)
     while True:
         time.sleep(every)
         try:
             data = state()
-            for title, text in new_alerts(data["tasks"], seen):
-                notify(title, text)
-            for b in data["blocked"]:
-                if b["id"] not in stuck:
-                    stuck.add(b["id"])
-                    notify("Needs your answer", b["title"] + (": " + b["questions"][0] if b["questions"] else ""))
-            if data["today"] >= BUDGET and warned != dt.date.today():
+            notice.look(data["watcher"])
+            popups.look(data, time.time())
+            if data["today"] >= data["budget"] and warned != dt.date.today():
                 warned = dt.date.today()
-                notify("agentops budget", f"OpenRouter spend today is ${data['today']:.2f}, limit ${BUDGET:.2f}")
+                notify("agentops budget", f"OpenRouter spend today is ${data['today']:.2f}, limit ${data['budget']:.2f}")
         except Exception as e:              # a half-written file must not end the watching
             print(f"notifier: {e}", file=sys.stderr) if sys.stderr else None
 
@@ -828,7 +1319,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body, kind = PAGE.replace("__TOKEN__", TOKEN).encode(), "text/html; charset=utf-8"
         elif self.path.startswith("/api/log?id="):
             agent_id = urllib.parse.unquote(self.path.split("=", 1)[1])
-            body, kind = json.dumps(agent_log(agent_id)).encode(), "application/json"
+            body, kind = json.dumps({"lines": agent_log(agent_id), "result": agent_result(agent_id)}).encode(), "application/json"
         elif self.path == "/api/state":
             body, kind = json.dumps(state()).encode(), "application/json"
         else:
@@ -854,8 +1345,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             data = json.loads(raw)
             text = data.get("text")
-            fields = {k: data[k] for k in ("notes", "repo", "name", "title", "allowed", "checks", "tier", "type", "body")
-                      if k in data}
+            fields = {k: data[k] for k in ("notes", "repo", "name", "title", "allowed", "checks", "tier", "type", "body",
+                                                   "value", "stamp", "setup") if k in data}
             ok, message = act(self.path.removeprefix("/api/"), str(data.get("id", "")),
                               None if text is None else str(text), **fields)
         except (ValueError, KeyError, TypeError):

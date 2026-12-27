@@ -17,7 +17,7 @@ roles:
     # Any role can list what it gets. Coder, reviewer and final each have their own lists.
     # skills: [house-style, security-checklist]        # a skill's name, or the full path to its folder
     # knowledge: [AGENTS.md, docs/api.md]              # files in the project, or full paths
-    # knowledge_bases: [C:/docs/payments/index.md]     # an index file; the documents beside it are readable
+    # knowledge_bases: [C:/docs/payments]              # a folder of documents, or its index file
     # tools:                                           # MCP servers, as in OpenCode's settings (not for final)
     #   docs: {type: local, command: [npx, -y, some-docs-server]}
 
@@ -35,14 +35,25 @@ roles:
 
 pull_requests: ask              # "auto": push and open one when checks, gate and final review have all passed
 
+# questions: important           # what the final review asks you: all, important, or stuck (only when it cannot go on). What it
+                                # decides instead is listed on the dashboard; money, deleting and publishing are always asked
 # unblock_attempts: 2           # when the loop blocks a task, a frontier model diagnoses it and retries with notes; 0-3, 0 is off
 # unblock_model: sonnet         # model for that diagnosis; defaults to sonnet on Claude Code, roles.final's model on OpenCode
+
+# timeline:                      # the bars on the dashboard's Now page
+#   waiting: soft                # soft, line, fade, outline or stripes
+#   running: glow                # glow or stripes
 
 # azure_devops:
 #   token: ""                    # personal access token, scope Code: read and write. Leave out to use `az login`.
 
 # knowledge_bases:               # names that roles and tasks can use
-#   billing: C:/docs/billing/index.md
+#   billing: C:/docs/billing
+
+# skills:
+#   offer:                       # skills the planner may give a task; when to use each, or nothing for its own description
+#     systematic-debugging:
+#   folders: [C:/notes]          # where the dashboard's Skills page looks besides the usual places
 
 # mcp_servers:                   # read-only MCP servers a task type may use. Give them a read-only token.
 #   ado:
@@ -51,6 +62,7 @@ pull_requests: ask              # "auto": push and open one when checks, gate an
 #     environment:
 #       ADO_TOKEN: <read-only token>   # a token that can only read; never commit your own copy
 #     allow: [list_runs, 'get_*']             # tool names this server may expose; * is a wildcard, not * alone
+#   issue-tracker: {from: claude-code, allow: [list_issues]}   # one you already set up in claude-code or opencode
 
 # repos:                         # watched for task files by `python loop.py --watch`
 #   agentops: C:/agentops        # short form: tasks in C:/agentops/tasks
@@ -74,6 +86,7 @@ pull_requests: ask              # "auto": push and open one when checks, gate an
 limits:
   openrouter_daily_usd: 2.50                  # a warning, unless:
   # stop_at_budget: true                      # start nothing new once it is spent
+  # tasks_per_day: 0                          # most tasks the watcher starts in a local day, coding and questions; 0 is no limit
   # fix_rounds: 2                             # tries to fix what the gate, checks or final review found
   # worker_minutes: 40
   # stall_seconds: 300

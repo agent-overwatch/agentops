@@ -293,6 +293,43 @@ def test_a_lane_counts_its_final_verdict_and_an_agent_its_own_run(tmp_path, monk
     assert [lane["spent"]["list_label"] for lane in session["lanes"]] == ["$8.0000", "$8.0000"]
     assert [a["spent"]["list_label"] for a in session["agents"]] == ["$4.0000", "$4.0000"]
     assert session["usage_total"]["list_label"] == "$8.0000"        # no session to count by: the two workers' runs
+    assert session["lanes"][0]["costs"] == [{"name": "Coding", "list_label": "$4.0000"},
+                                            {"name": "Final review", "list_label": "$4.0000"}]
+
+
+def test_costs_are_split_by_the_work_they_paid_for():
+    def call(role, model="opus"):
+        return {"role": role, "model": model, "harness": "claude-code", "input": 1_000_000}
+    got = dashboard.costs([call("final"), call("planner"), call("planner", "sonnet"), call("house-style"), call("unblock"),
+                           call("planner-helper", "haiku"), call("reviewer", "nobody-priced")])
+    assert [(c["name"], c["list_label"]) for c in got] == [
+        ("Planning", "$6.0000"), ("Subagents", "$0.1000"), ("Review", "no price"), ("Final review", "$4.0000"),
+        ("Diagnosis", "$4.0000"), ("House-style", "$4.0000")]
+    assert dashboard.costs([]) == []
+
+
+def test_a_subagent_of_a_claude_session_shows_its_list_price(tmp_path, monkeypatch):
+    _hermetic_dashboard(monkeypatch, claude_code.sessions)
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    monkeypatch.setattr(claude_code, "CLAUDE", str(tmp_path / "claude"))
+
+    def said(path, model):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"type": "assistant", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                    "message": {"id": path.stem, "model": model, "stop_reason": "end_turn", "usage": {
+                                        "input_tokens": 1_000_000}, "content": [{"type": "text", "text": "ok"}]}}) + "\n")
+    said(tmp_path / "claude" / "p" / "s1.jsonl", "claude-opus-5-6")
+    said(tmp_path / "claude" / "p" / "s1" / "subagents" / "agent-a.jsonl", "claude-sonnet-5-6")
+    [session] = dashboard.state()["tasks"]
+    assert usage.spent([])["list_label"] == "" and session["agents"][0]["spent"]["list"] == pytest.approx(2)
+    assert session["costs"] == [{"name": "Planning", "list_label": "$4.0000"}, {"name": "Subagents", "list_label": "$2.0000"}]
+
+
+def test_a_call_made_while_counting_for_a_task_is_filed_under_it():
+    with usage.counting("t.md", "s1"):
+        usage.record("unblock", "sonnet", "claude-code", input=1)
+    usage.record("unblock", "sonnet", "claude-code", input=1, session="s2")
+    assert [(r["task"], r["session"]) for r in usage.read()] == [("t.md", "s1"), (None, "s2")]
 
 
 def test_a_run_of_a_task_file_names_the_task_for_all_its_calls(tmp_path, monkeypatch):

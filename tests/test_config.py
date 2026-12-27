@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 
@@ -105,6 +106,12 @@ def test_bad_repos_are_refused(tmp_path, monkeypatch, text):
         load(tmp_path, monkeypatch, text)
 
 
+def test_tasks_per_day_defaults_to_no_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "PATH", str(tmp_path / "none.yaml"))
+    assert config.load()["limits"]["tasks_per_day"] == 0
+    assert load(tmp_path, monkeypatch, "limits: {tasks_per_day: 25}\n")["limits"]["tasks_per_day"] == 25
+
+
 def test_unblock_defaults_are_two_attempts_and_sonnet(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "PATH", str(tmp_path / "none.yaml"))
     cfg = config.load()
@@ -159,9 +166,14 @@ roles:
     ("roles: {security: {kind: review}}", "needs instructions"),
     ("roles: {coder: {instructions: [x]}}", "must be text"),
     ("limits: {fix_rounds: 9}", "from 0 to 5"),
+    ("limits: {tasks_per_day: 1001}", "from 0 to 1000"),
+    ("limits: {tasks_per_day: -1}", "from 0 to 1000"),
+    ("limits: {tasks_per_day: 1.5}", "whole number"),
+    ("limits: {tasks_per_day: true}", "whole number"),
     ("limits: {stop_at_budget: 1}", "true or false"),
     ("limits: {openrouter_daily_usd: lots}", "must be a number"),
     ("repos: {a: {path: x, settings: {mcp_servers: {}}}}", "can only hold"),
+    ("repos: {a: {path: x, settings: {limits: {tasks_per_day: 5}}}}", "can only hold"),
     ("- a list", "must be a list of settings"),
 ])
 def test_settings_that_cannot_work_are_refused(tmp_path, monkeypatch, text, said):
@@ -205,3 +217,239 @@ repos:
     assert cfg["tiers"]["cheap"] == ["c/d"] and cfg["pull_requests"] == "auto"
     assert cfg["extras"]["coder"]["skills"] == ["style"]             # what it does not say stays
     assert config.use(str(tmp_path / "shop-two")) is None and load()["tiers"]["cheap"] == ["a/b"]
+
+
+def rows_for(tmp_path, monkeypatch, text):
+    path = tmp_path / "config.yaml"
+    path.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(config, "PATH", str(path))
+    return config.settings_rows()
+
+
+def by_name(rows):
+    return {r["setting"]: r for r in rows}
+
+
+def test_settings_rows_without_a_file_are_all_built_in(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "PATH", str(tmp_path / "none.yaml"))
+    out = config.settings_rows()
+    assert out["file"] == str(tmp_path / "none.yaml") and out["repos"] == []
+    assert out["general"] and {r["source"] for r in out["general"]} == {"built in"}
+    rows = by_name(out["general"])
+    assert rows["roles.coder.tiers.cheap"]["source"] == "built in" and rows["roles.coder.tiers.cheap"]["value"]
+    assert rows["roles.final.models"]["value"] == "claude-code:opus"
+    assert rows["roles.learner.models"]["value"] == ""
+    assert rows["pull_requests"]["value"] == "ask"
+    assert rows["roles.coder.ponytail"]["value"] == "true"
+    assert {name for name in rows if name.startswith("limits.")} == {
+        "limits.openrouter_daily_usd", "limits.stop_at_budget", "limits.tasks_per_day", "limits.fix_rounds",
+        "limits.worker_minutes", "limits.stall_seconds"}
+
+
+def test_settings_rows_say_where_each_setting_comes_from(tmp_path, monkeypatch):
+    out = rows_for(tmp_path, monkeypatch, """
+roles:
+  coder:
+    models: [a/b]
+pull_requests: auto
+limits: {tasks_per_day: 25}
+""")
+    rows = by_name(out["general"])
+    assert rows["roles.coder.tiers.cheap"] == {
+        "setting": "roles.coder.tiers.cheap", "value": "a/b", "source": "your settings"}
+    assert rows["roles.coder.tiers.local"]["source"] == "built in"
+    assert rows["pull_requests"] == {"setting": "pull_requests", "value": "auto", "source": "your settings"}
+    assert rows["limits.tasks_per_day"] == {
+        "setting": "limits.tasks_per_day", "value": "25", "source": "your settings"}
+    assert rows["limits.fix_rounds"]["source"] == "built in"
+
+
+def test_a_repository_shows_only_what_differs_from_the_general_settings(tmp_path, monkeypatch):
+    out = rows_for(tmp_path, monkeypatch, """
+roles:
+  coder:
+    models: [a/b]
+repos:
+  shop:
+    path: C:/shop
+    settings:
+      roles:
+        coder:
+          models: [c/d]
+  plain:
+    path: C:/plain
+""")
+    assert by_name(out["general"])["roles.coder.tiers.cheap"]["value"] == "a/b"
+    repos = {r["name"]: r for r in out["repos"]}
+    shop = repos["shop"]
+    assert shop["differs"] is True
+    assert shop["rows"][:2] == [
+        {"setting": "path", "value": os.path.abspath("C:/shop"), "source": "your settings"},
+        {"setting": "tasks", "value": os.path.join(os.path.abspath("C:/shop"), "tasks"), "source": "your settings"}]
+    rows = by_name(shop["rows"])
+    assert rows["roles.coder.tiers.cheap"] == {
+        "setting": "roles.coder.tiers.cheap", "value": "c/d", "source": "this repository"}
+    assert rows["task_types.support.models"]["value"] == "c/d"        # follows the cheap tier
+    assert rows["task_types.support.models"]["source"] == "this repository"
+    assert "roles.final.models" not in rows and "pull_requests" not in rows   # same as the general ones
+    assert repos["plain"]["differs"] is False
+    assert [r["setting"] for r in repos["plain"]["rows"]] == ["path", "tasks"]
+
+
+def test_a_derived_setting_takes_the_source_of_the_setting_it_follows(tmp_path, monkeypatch):
+    out = rows_for(tmp_path, monkeypatch, """
+roles:
+  final:
+    models: [sonnet]
+repos:
+  shop:
+    path: C:/shop
+    settings:
+      roles:
+        final:
+          models: [haiku]
+""")
+    rows = by_name(out["general"])
+    assert rows["roles.final.models"] == {
+        "setting": "roles.final.models", "value": "claude-code:sonnet", "source": "your settings"}
+    assert rows["roles.planner.models"] == {
+        "setting": "roles.planner.models", "value": "claude-code:sonnet", "source": "your settings"}
+    shop = by_name(out["repos"][0]["rows"])
+    assert shop["roles.final.models"]["source"] == "this repository"
+    assert shop["roles.planner.models"] == {
+        "setting": "roles.planner.models", "value": "claude-code:haiku", "source": "this repository"}
+
+
+def test_a_repository_that_changes_only_a_roles_harness_owns_the_model_rows(tmp_path, monkeypatch):
+    out = rows_for(tmp_path, monkeypatch, """
+roles:
+  coder:
+    models: [a/b]
+  reviewer:
+    models: [sonnet]
+repos:
+  shop:
+    path: C:/shop
+    settings:
+      roles:
+        coder:
+          harness: claude-code
+        reviewer:
+          harness: claude-code
+""")
+    shop = by_name(out["repos"][0]["rows"])
+    assert shop["roles.coder.tiers.cheap"] == {
+        "setting": "roles.coder.tiers.cheap", "value": "claude-code:a/b", "source": "this repository"}
+    assert shop["roles.reviewer.models"]["source"] == "this repository"
+    assert shop["roles.reviewer.models"]["value"] == "claude-code:sonnet"
+    assert shop["task_types.support.models"]["source"] == "this repository"
+
+
+def test_the_budget_row_names_the_variable_that_overrides_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "PATH", str(tmp_path / "none.yaml"))
+    row = by_name(config.settings_rows()["general"])["limits.openrouter_daily_usd"]
+    assert (row["value"], row["source"]) == ("2.5", "built in")
+    rows_for(tmp_path, monkeypatch, "limits: {openrouter_daily_usd: 4}\n")
+    row = by_name(config.settings_rows()["general"])["limits.openrouter_daily_usd"]
+    assert (row["value"], row["source"]) == ("4.0", "your settings")
+    monkeypatch.setenv("AGENTOPS_DAILY_BUDGET", "7.5")
+    row = by_name(config.settings_rows()["general"])["limits.openrouter_daily_usd"]
+    assert (row["value"], row["source"]) == ("7.5", "AGENTOPS_DAILY_BUDGET")
+
+
+def test_a_review_model_set_through_the_coders_tiers_keeps_its_source(tmp_path, monkeypatch):
+    out = rows_for(tmp_path, monkeypatch, """
+roles:
+  coder:
+    tiers:
+      review: [r/s]
+  security: {kind: review, instructions: Look for secrets.}
+repos:
+  shop:
+    path: C:/shop
+    settings:
+      roles:
+        coder:
+          tiers:
+            review: [t/u]
+""")
+    rows = by_name(out["general"])
+    assert rows["roles.reviewer.models"] == {
+        "setting": "roles.reviewer.models", "value": "r/s", "source": "your settings"}
+    assert rows["roles.security.models"] == {
+        "setting": "roles.security.models", "value": "r/s", "source": "your settings"}
+    shop = by_name(out["repos"][0]["rows"])
+    assert shop["roles.reviewer.models"] == {
+        "setting": "roles.reviewer.models", "value": "t/u", "source": "this repository"}
+    assert shop["roles.security.models"] == {
+        "setting": "roles.security.models", "value": "t/u", "source": "this repository"}
+
+
+def test_the_reviewer_stays_built_in_when_only_the_coders_harness_is_set(tmp_path, monkeypatch):
+    out = rows_for(tmp_path, monkeypatch, """
+roles:
+  coder:
+    harness: claude-code
+    models: [a/b]
+""")
+    assert by_name(out["general"])["roles.reviewer.models"]["source"] == "built in"
+
+
+def test_the_reviewer_models_beat_a_repositorys_review_tier(tmp_path, monkeypatch):
+    out = rows_for(tmp_path, monkeypatch, """
+roles:
+  reviewer:
+    models: [x/y]
+repos:
+  shop:
+    path: C:/shop
+    settings:
+      roles:
+        coder:
+          tiers:
+            review: [z/w]
+""")
+    shop = by_name(out["repos"][0]["rows"])
+    assert "roles.reviewer.models" not in shop           # the general reviewer.models wins, so nothing differs
+
+
+def test_settings_rows_show_only_the_listed_settings_and_no_secrets(tmp_path, monkeypatch):
+    out = rows_for(tmp_path, monkeypatch, """
+azure_devops: {token: secret-ado-token}
+knowledge_bases: {docs: C:/docs/index.md}
+mcp_servers:
+  ado:
+    type: local
+    command: [srv]
+    environment: {ADO_KEY: secret-mcp-key}
+    allow: [list_runs]
+roles:
+  coder:
+    models: [a/b]
+    tools:
+      docs:
+        type: local
+        command: [docs]
+        environment: {DOCS_KEY: secret-tools-key}
+  security: {kind: review, instructions: Look for secrets., models: [c/d]}
+task_types:
+  support: {models: [e/f]}
+repos:
+  shop:
+    path: C:/shop
+    settings:
+      roles:
+        coder:
+          models: [g/h]
+""")
+    cfg = config.load("")
+    expected = ({f"roles.coder.tiers.{t}" for t in cfg["tiers"] if t != "review"} |
+                {"roles.reviewer.models", "roles.final.models", "roles.planner.models", "roles.learner.models",
+                 "roles.security.models", "task_types.support.models", "task_types.investigation.models",
+                 "roles.coder.ponytail", "roles.coder.escalate", "pull_requests", "unblock_attempts", "unblock_model",
+                 "limits.openrouter_daily_usd", "limits.stop_at_budget", "limits.tasks_per_day", "limits.fix_rounds",
+                 "limits.worker_minutes", "limits.stall_seconds", "timeline.waiting", "timeline.running", "questions"})
+    assert {r["setting"] for r in out["general"]} == expected
+    text = json.dumps(out)
+    for secret in ("secret-ado-token", "secret-mcp-key", "secret-tools-key"):
+        assert secret not in text

@@ -6,11 +6,15 @@ import json
 import os
 import re
 
+import decisions
+import own_servers
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 PATH = os.path.join(os.path.expanduser("~"), ".agentops", "config.yaml")
 MODEL_NAME = re.compile(r"[\w.~:@-]+(/[\w.~:@-]+)*")     # a name reaches cmd.exe, so nothing else gets in
 SERVER_NAME = re.compile(r"[a-z][a-z0-9-]*")              # no "_": it separates server from tool
 TOOL_NAME = re.compile(r"[A-Za-z0-9_.*-]+")
+SKILL_NAME = re.compile(r"\w[\w.-]*")                    # a name, never a path
 TASK_TYPES = {                   # besides "development", which is loop.py. The settings file can change or add to these
     "support": ("help with a problem or question about how something works or should be done",
                 "Find the answer in the documentation first, then the code. Give the steps to take, in order."),
@@ -23,15 +27,23 @@ ROLES = {"coder": "opencode", "reviewer": "opencode", "final": "claude-code", "p
          "learner": "opencode"}                       # name: harness when the settings do not say
 PROJECT = "AGENTOPS_PROJECT"                          # the repos: name whose own settings apply, set by use()
 KNOWN = {
-    "": ("roles", "pull_requests", "unblock_attempts", "unblock_model", "azure_devops", "knowledge_bases",
-         "mcp_servers", "repos", "task_types", "limits"),
+    "": ("roles", "pull_requests", "questions", "unblock_attempts", "unblock_model", "azure_devops", "knowledge_bases",
+         "mcp_servers", "repos", "task_types", "limits", "skills", "timeline"),
+    "timeline": ("waiting", "running"),
+    "skills": ("offer", "folders"),
     "roles.*": ("harness", "models", "skills", "knowledge", "knowledge_bases", "tools", "instructions"),
     "roles.coder": ("tiers", "ponytail", "escalate"),
     "task_types.*": ("description", "instructions", "models", "tools", "skills", "knowledge", "knowledge_bases"),
-    "limits": ("openrouter_daily_usd", "stop_at_budget", "fix_rounds", "worker_minutes", "stall_seconds"),
+    "limits": ("openrouter_daily_usd", "stop_at_budget", "tasks_per_day", "fix_rounds", "worker_minutes",
+               "stall_seconds"),
     "azure_devops": ("token",),
 }
-PER_PROJECT = ("roles", "task_types", "pull_requests", "unblock_attempts", "unblock_model")   # repos.<name>.settings
+PER_PROJECT = ("roles", "task_types", "pull_requests", "questions", "unblock_attempts", "unblock_model", "skills",
+               "knowledge_bases")                      # what repos.<name>.settings can hold
+LOOKS = {                                              # how the dashboard draws time that passes; the first is the default
+    "waiting": ("soft", "line", "fade", "outline", "stripes"), "running": ("glow", "stripes")}
+NUMBERS = {                                            # limits: default, lowest, highest
+    "tasks_per_day": (0, 0, 1000), "fix_rounds": (2, 0, 5), "worker_minutes": (40, 1, 600), "stall_seconds": (300, 30, 3600)}
 
 
 def split_model(name):
@@ -75,7 +87,7 @@ def _unknown(user):
                          + "A reviewer of your own needs kind: review")
     for name, task in names(user.get("task_types")).items():
         check(f"task_types.{name}.", task, KNOWN["task_types.*"])
-    for part in ("limits", "azure_devops"):
+    for part in ("limits", "azure_devops", "skills", "timeline"):
         check(f"{part}.", user.get(part), KNOWN[part])
     return found
 
@@ -112,6 +124,13 @@ def _mcp_servers(user):
                 isinstance(a, str) and TOOL_NAME.fullmatch(a) and a.strip("*") for a in allow):
             raise ValueError(f"{PATH}: mcp_servers.{name}.allow must be tool names, optionally with * (not * alone)")
         servers[name] = {"entry": {k: v for k, v in entry.items() if k != "allow"}, "allow": allow}
+        if "from" in entry:                      # described in OpenCode or Claude Code already
+            if entry["from"] not in own_servers.SOURCES:
+                raise ValueError(f"{PATH}: mcp_servers.{name}.from must be opencode or claude-code")
+            if set(entry) - {"from", "allow"}:
+                raise ValueError(f"{PATH}: mcp_servers.{name} only takes from and allow: the rest is read from {own_servers.SOURCES[entry['from']]}")
+            found = own_servers.entry(entry["from"], name)
+            servers[name] = {"entry": found or {}, "allow": allow if found else [], "from": entry["from"], "gone": not found}
     return servers
 
 
@@ -207,9 +226,29 @@ def _flag(where, value):
 def _limits(user):
     given = _mapping("limits", user.get("limits"))
     return {"stop_at_budget": _flag("limits.stop_at_budget", given.get("stop_at_budget", False)),
-            "fix_rounds": _number("limits.fix_rounds", given.get("fix_rounds", 2), 0, 5),
-            "worker_minutes": _number("limits.worker_minutes", given.get("worker_minutes", 40), 1, 600),
-            "stall_seconds": _number("limits.stall_seconds", given.get("stall_seconds", 300), 30, 3600)}
+            **{key: _number(f"limits.{key}", given.get(key, default), low, high) for key, (default, low, high) in NUMBERS.items()}}
+
+
+def _timeline(user):
+    given, out = _mapping("timeline", user.get("timeline")), {}
+    for key, looks in LOOKS.items():
+        out[key] = given.get(key, looks[0])
+        if out[key] not in looks:
+            raise ValueError(f"{PATH}: timeline.{key} must be {', '.join(looks[:-1])} or {looks[-1]}")
+    return out
+
+
+def _offer(user):
+    """The skills the planner may choose from, name -> when to use it ("" takes the skill's own description), and the
+    folders of the user's own that the dashboard's search looks in."""
+    given = _mapping("skills", user.get("skills"))
+    offer, folders = _mapping("skills.offer", given.get("offer")), given.get("folders") or []
+    for name, text in offer.items():
+        if not isinstance(name, str) or not SKILL_NAME.fullmatch(name) or not isinstance(text or "", str):
+            raise ValueError(f"{PATH}: skills.offer must be skill names, each with when to use it or nothing")
+    if not isinstance(folders, list) or not all(isinstance(f, str) and os.path.isabs(os.path.expanduser(f)) for f in folders):
+        raise ValueError(f"{PATH}: skills.folders must be a list of full paths")
+    return {name: text or "" for name, text in offer.items()}, folders
 
 
 def _merge(base, over):
@@ -288,27 +327,39 @@ def _roles(user, cfg):
         cfg["reviewers"][name] = {"models": read(name) if "models" in role else cfg["tiers"]["review"], "extra": extra}
 
 
-def load(project=None):
-    """The settings; with a repos: name (or AGENTOPS_PROJECT), that repository's own `settings` are laid on top."""
+def _read():
+    """The settings file as a mapping, or {} when there is none."""
+    if not os.path.isfile(PATH):
+        return {}
+    with open(PATH, encoding="utf-8") as f:
+        return parse(f.read())
+
+
+def parse(text):
+    import yaml                      # only needed once there is a settings file
+    try:
+        user = yaml.safe_load(text) or {}
+    except yaml.YAMLError as exc:
+        # the error's own text quotes the line, which can hold a token: say only what is wrong and where
+        mark, what = getattr(exc, "problem_mark", None), re.sub(r"'[^']{2,}'", "a value", getattr(exc, "problem", None) or "unreadable text")
+        raise ValueError(f"{PATH} is not valid YAML: {what}" + (f", line {mark.line + 1}" if mark else "")) from None
+    return _mapping("the file", user)
+
+
+def load(project=None, text=None):
+    """The settings; with a repos: name (or AGENTOPS_PROJECT), that repository's own `settings` are laid on top.
+    `text` is a settings file that is not saved yet, to see whether it would work."""
     with open(os.path.join(HERE, "models.json"), encoding="utf-8") as f:
         cfg = json.load(f)
     cfg.update(final={"harness": "claude-code", "model": "opus"}, final_models=["claude-code:opus"], budget=2.50,
                learner="", project=None)
-    user = {}
-    if os.path.isfile(PATH):
-        import yaml                      # only needed once there is a settings file
-        with open(PATH, encoding="utf-8") as f:
-            try:
-                user = yaml.safe_load(f) or {}
-            except yaml.YAMLError as exc:
-                raise ValueError(f"{PATH} is not valid YAML: {' '.join(str(exc).split())}") from None
-        user = _mapping("the file", user)
+    user = _read() if text is None else parse(text)
     cfg["warnings"] = _unknown(user)
     cfg["repos"] = _repos(user.get("repos"))
     for name in cfg["repos"]:
         own = (user["repos"][name] or {}).get("settings") if isinstance(user["repos"][name], dict) else None
         cfg["warnings"] += [f"repos.{name}.settings: {w}" for w in _unknown(own or {})]
-        if own and name == (project or os.environ.get(PROJECT)):
+        if own and name == (project if project is not None else os.environ.get(PROJECT)):
             user, cfg["project"] = _merge(user, own), name
     _roles(user, cfg)
     _unblock(user, cfg)
@@ -316,13 +367,130 @@ def load(project=None):
     if not isinstance(bases, dict) or not all(isinstance(v, str) for v in bases.values()):
         raise ValueError(f"{PATH}: knowledge_bases must be names, each with the path to its index file")
     cfg["knowledge_bases"] = bases
+    cfg["offer"], cfg["skill_folders"] = _offer(user)
     cfg["mcp_servers"] = _mcp_servers(user.get("mcp_servers"))
+    cfg["warnings"] += [f"mcp_servers.{name}: {own_servers.SOURCES[s['from']]} has no such server any more, so nothing can use it"
+                        for name, s in cfg["mcp_servers"].items() if s.get("gone")]
     cfg["task_types"] = _task_types(user.get("task_types"), cfg)
     cfg["pull_requests"] = user.get("pull_requests", "ask")
     if cfg["pull_requests"] not in ("ask", "auto"):
         raise ValueError(f"{PATH}: pull_requests must be ask or auto")
+    cfg["questions"] = user.get("questions", "important")
+    if cfg["questions"] not in decisions.LEVELS:
+        raise ValueError(f"{PATH}: questions must be all, important or stuck")
     cfg["azure_token"] = str(_mapping("azure_devops", user.get("azure_devops")).get("token") or "").strip()
-    cfg["limits"] = _limits(user)
+    cfg["limits"], cfg["timeline"] = _limits(user), _timeline(user)
     cfg["budget"] = float(os.environ.get("AGENTOPS_DAILY_BUDGET")
                           or _number("limits.openrouter_daily_usd", _mapping("limits", user.get("limits")).get("openrouter_daily_usd", cfg["budget"]), 0, 1e6, float))
     return cfg
+
+
+MISSING = object()
+
+
+def _at(data, path):
+    for key in path:
+        if not isinstance(data, dict) or key not in data:
+            return MISSING
+        data = data[key]
+    return data
+
+
+def _origin(own, general, *paths):
+    """Where the first of `paths` that the effective settings set comes from: a repository's own setting beats a general one."""
+    if any(_at(own, path) is not MISSING for path in paths):
+        return "this repository"
+    if any(_at(general, path) is not MISSING for path in paths):
+        return "your settings"
+    return "built in"
+
+
+def _rows(cfg, general, own):
+    """The settings the dashboard shows of one effective configuration, each with its value and source."""
+    rows = []
+
+    def add(setting, value, *paths):
+        if isinstance(value, list):
+            value = ", ".join(str(v) for v in value)
+        elif isinstance(value, bool):
+            value = "true" if value else "false"
+        rows.append({"setting": setting, "value": str(value), "source": _origin(own, general, *paths)})
+
+    def names_tier(source, tier):
+        named = _at(source, ("roles", "coder", "tiers"))
+        return isinstance(named, dict) and tier in named
+
+    def anywhere(*path):
+        return _at(own, path) is not MISSING or _at(general, path) is not MISSING
+
+    def review_sources(role=None):
+        """Where a review model comes from: the role's own models, else the reviewer's, else the coder's review tier."""
+        if role and anywhere("roles", role, "models"):
+            return [("roles", role, "models"), ("roles", role, "harness")]
+        if anywhere("roles", "reviewer", "models"):
+            return [("roles", "reviewer", "models"), ("roles", "reviewer", "harness")]
+        if anywhere("roles", "coder", "tiers", "review"):
+            return [("roles", "coder", "tiers", "review"), ("roles", "coder", "harness")]
+        return []
+
+    for tier, models in cfg["tiers"].items():
+        if tier == "review":
+            continue
+        paths = [("roles", "coder", "tiers", tier)]
+        if tier in ("free", "cheap", "strong") or names_tier(own, tier) or names_tier(general, tier):
+            paths.append(("roles", "coder", "harness"))
+        if tier in ("free", "cheap", "strong"):
+            paths.append(("roles", "coder", "models"))
+        add(f"roles.coder.tiers.{tier}", models, *paths)
+    add("roles.reviewer.models", cfg["tiers"]["review"], *review_sources())
+    add("roles.final.models", cfg["final_models"], ("roles", "final", "models"), ("roles", "final", "harness"))
+    add("roles.planner.models", cfg["planner"], ("roles", "planner", "models"), ("roles", "planner", "harness"),
+        ("roles", "final", "models"), ("roles", "final", "harness"))
+    add("roles.learner.models", cfg["learner"], ("roles", "learner", "models"), ("roles", "learner", "harness"))
+    for name, reviewer in cfg["reviewers"].items():
+        add(f"roles.{name}.models", reviewer["models"], *review_sources(name))
+    for name, task in cfg["task_types"].items():
+        add(f"task_types.{name}.models", task["models"], ("task_types", name, "models"),
+            ("roles", "coder", "tiers", "cheap"), ("roles", "coder", "models"), ("roles", "coder", "harness"))
+    add("roles.coder.ponytail", cfg["ponytail"], ("roles", "coder", "ponytail"))
+    add("roles.coder.escalate", cfg["escalate"], ("roles", "coder", "escalate"))
+    add("pull_requests", cfg["pull_requests"], ("pull_requests",))
+    add("questions", cfg["questions"], ("questions",))
+    add("unblock_attempts", cfg["unblock_attempts"], ("unblock_attempts",))
+    follows = [("roles", "final", "models")] if cfg["final"]["harness"] != "claude-code" else []
+    add("unblock_model", cfg["unblock_model"], ("unblock_model",), *follows)
+    rows.append({"setting": "limits.openrouter_daily_usd", "value": str(cfg["budget"]),
+                 "source": ("AGENTOPS_DAILY_BUDGET" if os.environ.get("AGENTOPS_DAILY_BUDGET")
+                            else _origin(own, general, ("limits", "openrouter_daily_usd")))})
+    for key in ("stop_at_budget", "tasks_per_day", "fix_rounds", "worker_minutes", "stall_seconds"):
+        add(f"limits.{key}", cfg["limits"][key], ("limits", key))
+    for key, value in cfg["timeline"].items():
+        add(f"timeline.{key}", value, ("timeline", key))
+    return rows
+
+
+def settings_rows():
+    """The settings in effect and where each comes from, for the general settings and for each repository.
+
+    Returns {"file", "general": [{"setting", "value", "source"}],
+             "repos": [{"name", "differs", "rows": [{"setting", "value", "source"}], "all": [...]}]}, where a
+    repository's rows start with its path and tasks folder, then only the settings that differ from the general ones,
+    and "all" holds every setting as it is there. Only the
+    separately named settings leave here, never the whole file: it can hold secrets under azure_devops,
+    mcp_servers and a role's tools."""
+    general = _read()
+    cfg = load("")
+    rows = _rows(cfg, general, {})
+    values = {r["setting"]: r["value"] for r in rows}
+    repos = []
+    for name, entry in cfg["repos"].items():
+        raw = (general.get("repos") or {}).get(name) if isinstance(general.get("repos"), dict) else None
+        own = (raw.get("settings") or {}) if isinstance(raw, dict) else {}
+        if not isinstance(own, dict):
+            own = {}
+        every = _rows(load(name), general, own)
+        changed = [r for r in every if values.get(r["setting"]) != r["value"]]
+        paths = [{"setting": "path", "value": entry["path"], "source": "your settings"},
+                 {"setting": "tasks", "value": entry["tasks"], "source": "your settings"}]
+        repos.append({"name": name, "differs": bool(changed), "rows": paths + changed, "all": every})
+    return {"file": PATH, "general": rows, "repos": repos}

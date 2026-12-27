@@ -278,3 +278,19 @@ def test_a_question_can_go_to_another_harness(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "PATH", str(path))
     monkeypatch.setattr(loop, "_claude", lambda folder, model, prompt, role, task, log: f"{model} {role}")
     assert ask.answer(config.load(), "investigation", "why?") == ("sonnet investigation", "")
+
+
+def test_the_list_says_where_task_files_go_and_shows_no_secret(tmp_path, monkeypatch, capsys):
+    """An agent that has to look this up in the settings file would send the tokens in it to its model."""
+    path = tmp_path / "config.yaml"
+    path.write_text(f"azure_devops:\n  token: s3cret\nrepos:\n  shop: {tmp_path.as_posix()}/shop\n", encoding="utf-8")
+    monkeypatch.setattr(ask.config, "PATH", str(path))
+    monkeypatch.setattr(sys, "argv", ["ask.py", "--list"])
+    ask.main()
+    out = capsys.readouterr().out
+    assert "investigation: " in out and "shop: " in out and os.path.join("shop", "tasks") in out.replace("/", os.sep) and "s3cret" not in out
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for name in ("claude/SKILL.md", "opencode/orchestrator.md"):
+        with open(os.path.join(here, name), encoding="utf-8") as f:
+            text = f.read()
+        assert "ask.py\" --list" in text.replace("ask.py --list", 'ask.py" --list') and "Never open `~/.agentops/config.yaml`" in text

@@ -1,7 +1,7 @@
 """Support, investigation and other question tasks: a worker answers from a read-only copy of the project and the
 task type's knowledge, a reviewer checks the answer against the same files, and one revision follows if needed.
 
-    python ask.py --list                                          # the task types
+    python ask.py --list                          # the task types, and the folder for each repository's task files
     python ask.py --type support --question "one line" [--project PATH]      # or --question-file q.md
 
 Nothing in the project is changed: workers get a throwaway copy (ignored files such as .env are left out) and may only
@@ -247,6 +247,9 @@ def main():
             print("development: change code (a task file, run with loop.py)")
             for name, task in cfg["task_types"].items():
                 print(f"{name}: {task['description']}")
+            print("\nTask files go into the folder of their repository:" if cfg["repos"] else "\nThe watcher looks at no repository yet (repos: in the settings).")
+            for name, entry in cfg["repos"].items():
+                print(f"{name}: {entry['path']} -> {entry['tasks']}")
             return
         if not a.type or not (a.question or a.question_file):
             sys.exit("ask: --type and --question or --question-file are needed (or --list)")

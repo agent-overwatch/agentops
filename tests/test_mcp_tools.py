@@ -98,10 +98,9 @@ def test_dashboard_shows_tools_and_escapes_descriptions(tmp_path, monkeypatch):
     assert dashboard.state()["mcp"] == []
 
 
-def test_dashboard_says_one_server_and_one_tool():
+def test_dashboard_says_one_tool():
     assert "n === 1 ? '' : 's'" in dashboard.PAGE
-    assert "plural(list.length, 'server')" in dashboard.PAGE
-    assert "plural(count, 'tool')" in dashboard.PAGE
+    assert "plural(s.tools.length, 'tool')" in dashboard.PAGE
 
 
 def test_list_tools_drops_credentials_from_the_parent_environment(monkeypatch):

@@ -2,7 +2,8 @@
 
 A line is a list of segments [from, to, kind] in epoch seconds: "done" is work, "run" is going on now, "wait" is time
 spent waiting for the user. A run starts and ends with its log; the checks and the final review end when loop.py writes
-its report, and from a blocked or ready report on, the task waits for the user."""
+its report, and from a blocked or ready report on, the task waits for the user. `hide` names what a line waits for, so
+the user can dismiss that; when something else is asked, the name is a new one."""
 import os
 import re
 import time
@@ -14,7 +15,7 @@ DOING = {"working": "Working", "coding": "Coding", "answering": "Looking into it
          "checks": "Running the checks", "handing over": "Switching to another model"}
 ENDED = {"checks failed": "Checks failed", "failed": "Failed", "stopped": "Stopped"}
 BLANK = {"since": None, "segs": [], "dots": [], "steps": [], "children": [], "act": None, "tone": "", "status": "",
-         "need": False, "live": False, "agents": 0}
+         "need": False, "live": False, "agents": 0, "hide": "", "dismissed": False, "task": "", "of": "", "holds": []}
 
 
 def _folder(path):
@@ -32,8 +33,13 @@ def _merge(segments):
     return out
 
 
-def _step(name, note, start, end, kind, dot):
-    return {"name": name, "note": note, "from": start, "to": end, "kind": kind, "dot": dot}
+def _step(name, note, start, end, kind, dot, run=""):
+    return {"name": name, "note": note, "from": start, "to": end, "kind": kind, "dot": dot, "run": run}
+
+
+def _dismiss(row, dismissed):
+    """A line the user dismissed no longer asks for anything."""
+    return dict(row, need=False, dismissed=True, tone="") if row["need"] and row["hide"] in dismissed else row
 
 
 def _name(run):
@@ -55,7 +61,7 @@ def _steps(runs, reports):
             if name == "Fix" and steps and steps[-1]["name"] == "Review":       # it was sent back
                 steps[-1].update(note="Found problems", dot="bad")
             steps.append(_step(name, DOING[item["state"]] if live else ENDED.get(item["state"], ""), when, item["end"],
-                               "run" if live else "done", "" if live else "bad" if item["state"] in ENDED else "ok"))
+                               "run" if live else "done", "" if live else "bad" if item["state"] in ENDED else "ok", item["id"]))
         else:
             last = steps[-1]["to"] if steps else when
             if steps and when - last > 5:
@@ -64,7 +70,7 @@ def _steps(runs, reports):
     return steps
 
 
-def _lane(runs, reports, file, blocked, now):
+def _lane(runs, reports, file, blocked, now, dismissed=()):
     """One task: its runs in one folder, what loop.py reported about them, and its task file when it has one."""
     runs = sorted(runs, key=lambda r: r["start"])
     last = runs[-1] if runs else None
@@ -75,11 +81,11 @@ def _lane(runs, reports, file, blocked, now):
                    r"^(review of )?[\w-]+: ", "", runs[0]["title"]) if runs[0]["role"] == "Helpers" else runs[0]["title"])
     live = [r for r in runs if r["state"] in LIVE]
     ready = [r for r in runs if r.get("can_pr")]
-    task_id = f"{file['repo']}/{file['name']}" if file else ""
+    row["task"] = task_id = f"{file['repo']}/{file['name']}" if file else ""
 
-    def wait(since, text, act, name):
+    def wait(since, text, act, name, hide):
         steps.append(_step(name, "For you", since, now, "wait", "you"))
-        row.update(status=text, tone="you", since=since, need=True, act=act)
+        row.update(status=text, tone="you", since=since, need=True, act=act, hide=hide)
 
     if live:
         now_run = live[-1]
@@ -90,9 +96,10 @@ def _lane(runs, reports, file, blocked, now):
     elif blocked and status in ("", "blocked"):       # otherwise it was asked for again, or is being looked into
         wait(blocked["when"], "Has a question" if blocked["questions"] else "Stopped, needs you",
              {"kind": "answer", **{k: blocked[k] for k in ("id", "questions", "options", "message")}},
-             "Question" if blocked["questions"] else "Stopped")
+             "Question" if blocked["questions"] else "Stopped", blocked["id"])
     elif status == "blocked":
-        wait(file["mtime"], "Stopped, needs you", {"kind": "retry", "id": task_id, "reason": file["reason"]}, "Stopped")
+        wait(file["mtime"], "Stopped, needs you", {"kind": "retry", "id": task_id, "reason": file["reason"]}, "Stopped",
+             f"task-{task_id}-{int(file['mtime'])}")
     elif status in ("running", "diagnosing"):
         since = max(last["end"], *(r["when"] for r in reports)) if last and reports else last["end"] if last else file["mtime"]
         text = "Finding out why it stopped" if status == "diagnosing" else "Final checks" if last else "Starting"
@@ -101,10 +108,12 @@ def _lane(runs, reports, file, blocked, now):
     elif status == "todo":
         row.update(status=file["reason"] or "Waiting to start", tone="next", act={"kind": "todo", "id": task_id})
     elif status == "planned":
-        wait(file["mtime"], "Ready to start", {"kind": "plan", "id": task_id, "tasks": []}, "Ready to start")
+        wait(file["mtime"], "Ready to start", {"kind": "plan", "id": task_id, "tasks": []}, "Ready to start",
+             f"plan-{task_id}-{int(file['mtime'])}")
     elif ready and (file or {}).get("pull_request", True):
         since = max([r["when"] for r in reports if r["status"] == "ready"] or [last["end"]])
-        wait(since, "Ready for a pull request", {"kind": "pr", "id": ready[-1]["id"]}, "Pull request")
+        wait(since, "Finished and checked", {"kind": "pr", "id": ready[-1]["id"], "change": ready[-1].get("change", "")}, "Your turn",
+             "pr-" + ready[-1]["id"])
     else:
         failed = last and last["state"] in ENDED and status != "done"
         row.update(status=ENDED[last["state"]] if failed else "Cancelled" if status == "cancelled" else "Finished",
@@ -117,7 +126,7 @@ def _lane(runs, reports, file, blocked, now):
         row["dots"] = [[row["segs"][0][0], "start"]]
         if end:
             row["dots"].append([row["segs"][-1][0] if row["segs"][-1][2] != "done" else row["segs"][-1][1], end])
-    return row
+    return _dismiss(row, dismissed)
 
 
 def _subagent(agent, now):
@@ -142,8 +151,11 @@ def _group(row, children, now):
     if needs:
         since = min(c["since"] for c in children if c["need"])
         row.update(need=True, tone="you", since=since, status=f"{needs} task{'s need' if needs > 1 else ' needs'} you")
-        first = min(starts)
-        row["segs"], row["dots"] = _merge([[first, since, "done"], [since, now, "wait"]]), [[first, "start"], [since, "you"]]
+        first, busy = min(starts, default=since), row["agents"]
+        if row["live"]:                                  # one task waits, but the others go on
+            row["status"] += f", {busy} agent{'s are' if busy != 1 else ' is'} working"
+        row["segs"] = [[first, now, "run"]] if row["live"] else _merge([[first, since, "done"], [since, now, "wait"]])
+        row["dots"] = [[first, "start"], [since, "you"]]
     elif row["live"] and not row["segs"] and starts:
         row.update(since=min(starts), segs=[[min(starts), now, "run"]], dots=[[min(starts), "start"]])
     return row
@@ -164,7 +176,7 @@ def _depth(file, files, seen=()):
     return 1 + max(_depth(f, files, (*seen, file["name"])) for f in before) if before else 0
 
 
-def _plan(name, files, lanes, now):
+def _plan(name, files, lanes, now, dismissed=()):
     order = sorted(range(len(files)), key=lambda i: _depth(files[i], files))
     files, lanes = [files[i] for i in order], [lanes[i] for i in order]
     first = files[0]
@@ -172,9 +184,10 @@ def _plan(name, files, lanes, now):
     if all(f["status"] in ("planned", "cancelled") for f in files) and any(f["status"] == "planned" for f in files):
         open_files = [f for f in files if f["status"] == "planned"]
         since = min(f["mtime"] for f in open_files)
-        return dict(row, status="Plan ready to read", tone="you", need=True, since=since, segs=[[since, now, "wait"]],
+        return _dismiss(dict(row, status="Plan ready to read", tone="you", need=True, since=since, segs=[[since, now, "wait"]],
+                    hide=f"{row['id']}-{int(since)}",
                     dots=[[since, "you"]], act={"kind": "plan", "id": f"{first['repo']}/{open_files[0]['name']}", "tasks": [
-                        {"title": f["title"], "note": _after(f, files)} for f in open_files]})
+                        {"title": f["title"], "note": _after(f, files)} for f in open_files]}), dismissed)
     for file, lane in zip(files, lanes):
         if lane["tone"] == "next":
             lane["status"] = _after(file, files) or lane["status"]
@@ -187,7 +200,7 @@ def _session(task, children, now):
     row = dict(BLANK, id="session-" + task["id"], title=task["title"], session=task["id"])
     if task["urgent"]:
         asks = task["you"].startswith("Answer")
-        row.update(status="Has a question" if asks else "May need your approval", tone="you", need=True, since=task["last"],
+        row.update(status="Has a question" if asks else "May need your approval", tone="you", need=True, since=task["last"], hide=task["id"],
                    segs=_merge([[start, task["last"], "done"], [task["last"], now, "wait"]]),
                    dots=[[start, "start"], [task["last"], "you"]],
                    act={"kind": "session", "text": (task.get("action") or {}).get("text") or task["you"],
@@ -215,9 +228,43 @@ def _file_of(runs, by_path, files):
     return None
 
 
-def build(tasks, files, blocked, reports, now=None):
-    """{"needs": rows, "working": rows, "finished": how many ended today, ...} from the sessions, task files, blocked
-    tasks and loop reports the dashboard read."""
+def _held_up(file, files):
+    """The titles of the tasks that cannot start before this one is done, in the end."""
+    names, held = {file["name"].split("/")[-1]}, []
+    near = [f for f in files if f["repo"] == file["repo"] and f["name"].rpartition("/")[0] == file["name"].rpartition("/")[0]]
+    for _ in near:
+        new = [f for f in near if f not in held and f["status"] in ("todo", "planned") and names.intersection(f["after"])]
+        held += new
+        names.update(f["name"].split("/")[-1] for f in new)
+    return [f["title"] for f in held]
+
+
+def _waiting(needs, files):
+    """What waits for the user, as (questions, the rest): questions one by one, what holds up the most work first. The rest is
+    grouped where one problem stopped several tasks."""
+    by_id = {f"{f['repo']}/{f['name']}": f for f in files}
+
+    def leaves(row, of=""):
+        file, under = by_id.get(row["task"]), [x for c in row["children"] if c["need"] for x in leaves(c, row["title"])]
+        return ([dict(row, of=of, children=[], holds=_held_up(file, files) if file else [])] if row["hide"] else []) + under
+
+    def cause(row):
+        text = (row["act"].get("message") or row["act"].get("reason") or "").strip()
+        return (row["task"].partition("/")[0], re.sub(r"factory-[\w-]+|\d+", "", text)) if row["task"] and text else row["id"]
+
+    rows = [x for r in needs for x in leaves(r)]
+    asks = lambda r: r["act"]["kind"] == "session" or bool(r["act"].get("questions"))
+    questions = sorted(filter(asks, rows), key=lambda r: (-len(r["holds"]), r["since"]))
+    groups = {}
+    for row in sorted((r for r in rows if not asks(r)), key=lambda r: (-len(r["holds"]), -r["since"])):
+        groups.setdefault(cause(row), []).append(row)
+    first = lambda r: re.sub(r"^\w+: ", "", (r["act"].get("message") or r["act"]["reason"]).strip().split("\n")[0])
+    return questions, [{"cause": first(g[0]) if len(g) > 1 else "", "rows": g} for g in groups.values()]
+
+
+def build(tasks, files, blocked, reports, now=None, dismissed=()):
+    """{"needs": rows, "working": rows, "questions": ..., "later": ..., "finished": how many ended today, ...} from the sessions,
+    task files, blocked tasks and loop reports the dashboard read, without what the user dismissed."""
     now = now or time.time()
     midnight = time.mktime((*time.localtime(now)[:3], 0, 0, 0, 0, 0, -1))
     by_path = {usage.task_key(f["path"]): f for f in files}
@@ -236,7 +283,7 @@ def build(tasks, files, blocked, reports, now=None):
     for key in [*folders, *(k for k in stopped if k not in folders)]:
         runs, item = folders.get(key, []), stopped.get(key)
         file = _file_of(runs, by_path, files) or (by_path.get(usage.task_key(item["task"])) if item else None)
-        lane = _lane(runs, told.get(key, []), file, item, now)
+        lane = _lane(runs, told.get(key, []), file, item, now, dismissed)
         lane["session"] = owner.get(key, "")
         path = usage.task_key(file["path"]) if file else None
         if path in seen and lanes[seen[path]]["segs"] and lane["segs"][0][0] < lanes[seen[path]]["segs"][0][0]:
@@ -246,12 +293,14 @@ def build(tasks, files, blocked, reports, now=None):
         lanes[key] = lane
         if file:
             seen[path] = key
-    rows, used = [], set()
+    rows, used, plain = [], set(), []              # plain: lines that no folder has, so `lanes` does not list them
 
     def file_lane(file):
         key = seen.get(usage.task_key(file["path"]))
         used.add(key)
-        return lanes[key] if key else _lane([], [], file, None, now)
+        if not key:
+            plain.append(_lane([], [], file, None, now, dismissed))
+        return lanes[key] if key else plain[-1]
 
     plans = {}
     for file in files:
@@ -259,8 +308,13 @@ def build(tasks, files, blocked, reports, now=None):
             plans.setdefault((file["repo"], file["plan"]), []).append(file)
     for (_, name), members in plans.items():
         made = [file_lane(f) for f in members]
-        if any(f["status"] not in ("done", "cancelled") for f in members) or any(m["need"] or m["live"] for m in made):
-            rows.append(_plan(name, members, made, now))
+        if any(f["status"] not in ("done", "cancelled") and not m["dismissed"] for f, m in zip(members, made)) or any(
+                m["need"] or m["live"] for m in made):
+            row = _plan(name, members, made, now, dismissed)
+            if row["dismissed"]:
+                plain.append(row)
+            else:
+                rows.append(row)
     for file in files:
         if not file.get("plan") and usage.task_key(file["path"]) not in seen:
             lane = file_lane(file)
@@ -268,8 +322,8 @@ def build(tasks, files, blocked, reports, now=None):
                 rows.append(lane)
     for task in tasks:
         mine = [(k, lanes[k]) for k in lanes if k not in used and owner.get(k) == task["id"]]
-        fresh = lambda lane: lane["need"] or lane["live"] or (
-            lane["segs"] and lane["segs"][-1][1] >= (task.get("turn") or midnight))
+        fresh = lambda lane: not lane["dismissed"] and (lane["need"] or lane["live"] or (
+            lane["segs"] and lane["segs"][-1][1] >= (task.get("turn") or midnight)))
         own = [lane for _, lane in mine if fresh(lane)]
         busy = task["urgent"] or (task["state"] == "working" and not task.get("grouped"))
         subs = [_subagent(a, now) for a in task["agents"] if not a.get("worktree")] if task["id"] else []
@@ -296,6 +350,8 @@ def build(tasks, files, blocked, reports, now=None):
                                 and file_of.get(k) is None and lane["since"] >= midnight)
     needs = sorted((r for r in rows if r["need"]), key=lambda r: r["since"])
     working = sorted((r for r in rows if not r["need"]), key=lambda r: (not r["live"], r["since"] or now))
-    count = lambda r: sum(count(c) for c in r["children"] if c["need"]) or 1
+    questions, later = _waiting(needs, files)
     return {"now": now, "needs": needs, "working": working, "finished": finished,
-            "need_count": sum(map(count, needs)), "agent_count": sum(r["agents"] for r in rows)}
+            "questions": questions, "later": later, "agent_count": sum(r["agents"] for r in rows),
+            "asking": [r["hide"] for r in [*questions, *(r for g in later for r in g["rows"])]],
+            "dismissed": len({r["hide"] for r in [*lanes.values(), *plain] if r["dismissed"]})}

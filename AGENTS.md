@@ -24,8 +24,9 @@ docs/configuration.md, "MCP tools for investigation", shows the settings format.
 1. Ask which MCP server to use, what it may reach and which of its tools are wanted. Do not pick or install one yourself.
 2. Before connecting a work system, ask the user to confirm that the model provider for `task_types.investigation.models`
    and the review tier is one their company allows: tool results are sent to it.
-3. Add the server under `mcp_servers` and name it in `task_types.investigation.tools`. Put a placeholder where the token
-   goes and ask the user to type a read-only one in themselves.
+3. If it is set up in OpenCode or Claude Code already, `from: opencode` or `from: claude-code` is enough under
+   `mcp_servers`; check with the user that its login can only read. Otherwise describe the server there, with a placeholder
+   where the token goes, and ask the user to type a read-only one in themselves. Name it in `task_types.investigation.tools`.
 4. Run `python mcp_tools.py list`. From its output, propose an `allow` list of tools that only read, by exact name, and
    add it once the user agrees. A tool's name or description does not prove it is read-only, so say when unsure.
 5. Run the list again and show the user what is allowed and blocked. Do not call a tool that changes anything.

@@ -7,7 +7,7 @@ import re
 
 from hosts import may_open_pr, pr_links
 
-from .common import (CODING_COMMAND, ISSUE_COMMAND, LOG_LINES, describe, find_issue, folder, issue_link,
+from .common import (CODING_COMMAND, ISSUE_COMMAND, LOG_LINES, describe, find_issue, issue_link, project,
                      readable)
 
 CLAUDE = os.path.join(os.path.expanduser("~"), ".claude", "projects")
@@ -194,6 +194,7 @@ def sessions(hours, now):
                            "tools": a["tools"], "usage": f"{sum(a['out'].values()):,} tokens out (Claude plan)",
                            "handed": a["asked"], "returned": a["say"][:300] if what == "done" else "",
                            "events": a["events"][-8:], "skills": a["skills"], "report": readable(a["say"])[:2000],
+                           "calls": usage_entries(a, os.path.basename(session), "planner-helper"),
                            "id": os.path.basename(path)[:-len(".jsonl")]})
         working = silent < 90 and t["stop"] != "end_turn"
         used = [t, *(tail(p) for p in subs)]
@@ -206,5 +207,5 @@ def sessions(hours, now):
             "title": t["title"] or os.path.basename(session)[:8], "model": t["model"], "agents": agents,
             "state": "working" if working else "waiting", "events": t["events"][-8:], "last": now - silent, "skills": t["skills"],
             "harness": "Claude Code", "issue": issue_link(t), "final_review": t["reviewing"],
-            "project": folder(t["cwd"]) if t["cwd"] else "", "transcript": t}
+            "project": project(t["cwd"]), "transcript": t}
     return tasks
