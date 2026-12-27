@@ -541,6 +541,7 @@ function tasklist(d) {
       <div class="end">${t.status === 'blocked' || t.status === 'cancelled' ? button('retry', id(t), 'Try again', '') : ''}${
       t.status === 'planned' && (!t.plan || first(t)) ? button('start', id(t), t.plan ? 'Start the plan' : 'Start', 'main') : ''}${
       t.status === 'todo' || t.status === 'planned' ? button('cancel', id(t), 'Cancel', '') : ''}${
+      t.status === 'running' || t.status === 'diagnosing' ? button('cancel', id(t), 'Stop', '') : ''}${
       t.spent?.calls ? `<div class="small" title="${esc(tokens(t.spent))}">list price ${esc(listed(t.spent))}</div>` : ''}</div></div>`).join('')).join('') ||
     '<div class="dim">No task files waiting, running or finished today.</div>');
 }
@@ -1010,7 +1011,7 @@ const ASK = {rerun: 'Run this task again? It edits the same folder and paid mode
   fit_change: 'Have an agent put both together? It works on a branch of its own, and paid models cost money.',
   ask_change: 'Write a small follow-up task for this? The watcher starts it, and paid models cost money.',
   fix: 'Start a worker with these notes? It edits the same folder and paid models cost money.',
-  new_task: 'Create this task? The watcher picks it up and paid models cost money.', stop: 'Stop this worker?',
+  new_task: 'Create this task? The watcher picks it up and paid models cost money.', stop: 'Stop this task? Nothing starts again by itself. Its folder stays, so Try again can go on.',
   use_server: 'Add this tool server? AgentOps starts its program on this computer to ask which tools it has. None is allowed until you say so.',
   list_tools: 'Start the program of this server on this computer, to ask which tools it has?',
   drop_server: 'Take this tool server out of AgentOps? It stays set up where it is.',
@@ -1083,7 +1084,7 @@ async function send(b) {
   }
   if (act === 'merge_change') body.value = b.dataset.into;
   const sure = act === 'merge_change' ? `Merge this into ${b.dataset.into} on this computer? Nothing is pushed.` : b.dataset.text ? `Answer "${b.dataset.text}"? The worker goes on with it and paid models cost money.` :
-    act === 'retry' && id.includes(',') ? `Queue these ${id.split(',').length} tasks again? They go on in the same folders, and paid models cost money.` : ASK[act === 'start' && b.textContent === 'Start' ? 'start_one' : act];
+    act === 'retry' && id.includes(',') ? `Queue these ${id.split(',').length} tasks again? They go on in the same folders, and paid models cost money.` : ASK[act === 'start' && b.textContent === 'Start' ? 'start_one' : b.textContent === 'Stop' ? 'stop' : act];
   if (sure && !confirm(sure)) return;
   b.disabled = true;
   try {

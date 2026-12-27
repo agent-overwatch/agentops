@@ -113,7 +113,7 @@ def run_one(folder, models, prompt, title, log_path, mcp=None, allowed=(), kind=
     for model in models:
         started = time.time()
         meta = {"type": "agentops_start", "model": model, "at": dt.datetime.now().isoformat(), "title": title,
-                "worktree": folder, "pid": os.getpid(), "session": session_id(), "answer": True, "kind": kind}
+                "worktree": folder, "pid": os.getpid(), "session": session_id(), "answer": True, "kind": kind, **loop.usage.owner()}
         with open(log_path, "a", encoding="utf-8") as log:
             log.write(json.dumps(meta) + "\n")
         status = "error"
@@ -240,6 +240,7 @@ def main():
     config.use(a.project)                        # a repository can have settings of its own
     if a.task:
         os.environ[loop.usage.TASK] = os.path.abspath(a.task)      # every call counts towards this task
+        os.environ[loop.usage.LOOP] = str(os.getpid())
         sys.exit(run_task(os.path.abspath(a.task), a.project and os.path.abspath(a.project)))
     try:
         cfg = config.load()

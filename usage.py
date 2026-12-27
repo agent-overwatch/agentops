@@ -25,6 +25,7 @@ PATH = os.path.join(HERE, "logs", "usage.jsonl")
 PRICES = os.path.join(HERE, "prices.json")
 MODELS = os.path.join(HERE, "models.json")
 TASK = "AGENTOPS_TASK"     # the task file (or PLAN.md) every call in this process and the ones it starts is made for
+LOOP = "AGENTOPS_LOOP"     # the number of the loop.py or ask.py process that runs that task
 PREFIXES = ("openrouter/", "github-copilot/", "anthropic/")
 _FOR = contextvars.ContextVar("counted_for", default=(None, None))     # (task, session), see counting()
 _TABLES = {}     # (price path, models path, mtimes) -> {name: {input, output, cache_read, cache_write}}
@@ -128,6 +129,12 @@ def record(role, model, harness, input=0, output=0, cache_read=0, cache_write=0,
             f.write(json.dumps(line) + "\n")
     except Exception as exc:                  # noqa: BLE001 - a missing log must not stop the call
         print(f"usage: {exc}", file=sys.stderr)
+
+
+def owner():
+    """For a run's log: the task file it works for and the process that would start the next step, so Stop ends both."""
+    task, loop = os.environ.get(TASK), os.environ.get(LOOP) or ""
+    return {"owner": task, "loop": int(loop)} if task and loop.isdigit() else {}
 
 
 def read(path=None):

@@ -1504,3 +1504,26 @@ def test_a_finish_command_out_of_bounds_waits_for_the_user_without_another_worke
                                     review_text(rec, "NO FINDINGS"), verdict_text(rec, "VERDICT: PASS"))
     assert status == "blocked" and "built.txt" in message and "allowed" in message
     assert message.split(":")[0] not in loop.UNBLOCK_STEPS and len(rec["worker"]) == 1 and rec["verdict"] == []
+
+
+@pytest.mark.parametrize("status", ["cancelled", "todo"])        # stopped, or stopped and asked for again right away
+def test_a_task_the_user_stopped_is_not_diagnosed_or_retried(tmp_path, monkeypatch, status):
+    repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(loop, "unblock_call", lambda *a: pytest.fail("a paid diagnosis"))
+    children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner([]))
+    taskfile.set_status(str(path), status, reason="you stopped it", pid=None)
+    children[str(path)][1].returncode = 1
+    children[str(path)][1].output = "blocked: worker: failed\n"
+    loop._reap(children, spawner([]))
+    settle()
+    task = taskfile.load_task(str(path))
+    assert (task["status"], task["reason"], children) == (status, "you stopped it", {})
+
+
+def test_a_run_records_the_task_and_the_loop_it_belongs_to(monkeypatch, tmp_path):
+    monkeypatch.setenv(loop.usage.TASK, "C:/tasks/a.md")
+    monkeypatch.setenv(loop.usage.LOOP, "42")
+    assert loop.usage.owner() == {"owner": "C:/tasks/a.md", "loop": 42}
+    monkeypatch.delenv(loop.usage.TASK)
+    monkeypatch.setenv(loop.usage.LOOP, "")
+    assert loop.usage.owner() == {}

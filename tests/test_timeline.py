@@ -259,3 +259,10 @@ def test_one_problem_that_stopped_several_tasks_is_one_line():
 def test_a_session_that_asks_does_not_hide_what_its_tasks_ask():
     got = build([session([run("code", 10, 28)], urgent=True, you="Answer: go on?")], blocked=[question()])
     assert {q["title"] for q in got["questions"]} == {"My session", "Expire listings"}
+
+
+def test_a_task_the_user_stopped_can_go_on_but_does_not_wait_for_them():
+    file = taskfile("a", "cancelled", reason="you stopped it")
+    row = timeline._lane([run("code", 10, 20, state="stopped", can_rerun=True)], [], file, None, NOW)
+    assert row["status"] == "Stopped" and row["act"] == {"kind": "retry", "id": row["task"], "reason": "you stopped it"}
+    assert not row["need"]

@@ -130,6 +130,58 @@ def test_stop_kills_only_a_real_worker(tmp_path, monkeypatch):
         other.kill()
 
 
+@pytest.fixture
+def running(tmp_path, monkeypatch):
+    """A watched task whose loop.py has a worker of its own running, both real processes that only sleep."""
+    repo = task_repo(tmp_path, monkeypatch)
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    path = repo / "tasks" / "a.md"
+    path.parent.mkdir(exist_ok=True)
+    (tmp_path / "run_worker.py").write_text("import time\ntime.sleep(60)\n")
+    (tmp_path / "loop.py").write_text(
+        "import subprocess, sys, time\n"
+        "p = subprocess.Popen([sys.executable, sys.argv[1]])\nprint(p.pid, flush=True)\np.wait()\n"
+        "open(sys.argv[1] + '.next', 'w').close()\ntime.sleep(60)\n")         # what a retry on another model would be
+    loops = subprocess.Popen([sys.executable, str(tmp_path / "loop.py"), str(tmp_path / "run_worker.py"), "--task", str(path)],
+                             stdout=subprocess.PIPE, text=True)
+    worker = int(loops.stdout.readline())
+    path.write_text(f"---\ntitle: a\nstatus: running\npid: {loops.pid}\n---\nx\n", encoding="utf-8")
+    write(str(tmp_path / "logs" / "run.jsonl"), start_event(tmp_path, pid=worker, task="review.md", owner=str(path).replace("\\", "/"), loop=loops.pid))
+    yield path, loops, worker, tmp_path
+    subprocess.run(["taskkill", "/T", "/F", "/PID", str(loops.pid)], capture_output=True) if os.name == "nt" else loops.kill()
+
+
+@pytest.mark.parametrize("how", [("stop", "run"), ("cancel", "r/a")])
+def test_stop_ends_the_whole_task_and_says_so_in_its_file(running, how):
+    path, loops, worker, folder = running
+    assert dashboard.act(*how) == (True, "stopped: nothing starts again unless you say Try again")
+    loops.wait(timeout=15)
+    task = dashboard.load_task(str(path))
+    assert (task["status"], task["reason"], task["pid"]) == ("cancelled", "you stopped it", "")
+    assert not (folder / "run_worker.py.next").exists()
+    assert "run_worker" not in (dashboard.command_line(worker) or "")
+    assert dashboard.act("retry", "r/a")[0] and dashboard.load_task(str(path))["status"] == "todo"
+
+
+def test_stop_never_ends_the_watcher_or_a_program_with_a_reused_number(running):
+    path, loops, worker, folder = running
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "loop.py", "--watch", "--task", str(path)])
+    try:
+        dashboard.set_status(str(path), "running", pid=other.pid)
+        assert dashboard.act("cancel", "r/a") == (False, "its process is already gone")
+        assert other.poll() is None and dashboard.load_task(str(path))["status"] == "running"
+    finally:
+        other.kill()
+
+
+def test_a_task_being_diagnosed_can_be_cancelled(tmp_path, monkeypatch):
+    repo = task_repo(tmp_path, monkeypatch)
+    (repo / "tasks").mkdir(exist_ok=True)
+    path = repo / "tasks" / "a.md"
+    path.write_text("---\ntitle: a\nstatus: diagnosing\n---\nx\n", encoding="utf-8")
+    assert dashboard.act("cancel", "r/a")[0] and dashboard.load_task(str(path))["status"] == "cancelled"
+
+
 def test_rerun_repeats_the_recorded_command(tmp_path, monkeypatch):
     monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
     (tmp_path / "t.md").write_text("task")

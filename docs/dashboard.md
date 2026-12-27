@@ -41,7 +41,9 @@ problem that stopped several tasks, such as the same failing check, is one line 
   plan's last task holds the whole change.
 - **Plan ready to read**: **Start the plan** hands all its tasks to the watcher. A plan is a folder with a `PLAN.md`; a waiting task
   anywhere else has **Start**, which starts that task only.
-- A stopped task has **Try again**, a failed run **Run it again** (same task, tier and folder) and a running worker **Stop**. All ask first.
+- A stopped task has **Try again**, a failed run **Run it again** (same task, tier and folder) and a running task **Stop**. All ask first.
+  Stop ends the whole task, not only the worker: its file says `cancelled`, so no diagnosis and no other model follows. **Try again** goes
+  on in the folder it left.
 
 **Dismiss** hides a line that waits for you until something new is asked; **Show again** at the bottom brings back what you dismissed.
 
@@ -63,7 +65,7 @@ Merging, new tasks and pull requests ask first.
 
 **All tasks** opens with a line of dots per plan: green is finished, red stopped, orange waits for you to start it, purple runs, hollow is up next.
 Below it are the sessions of the last 24 hours, Claude Code ones and their subagents included (read from `~/.claude/projects`), and the task
-files by status, with **Try again**, **Start the plan** and **Cancel**; these only rewrite the task file, and the watcher does the rest. Click a kind of work or
+files by status, with **Try again**, **Start the plan** and **Cancel**; these only rewrite the task file, and the watcher does the rest. A running one has **Stop**. Click a kind of work or
 a repository to show only those. A session's own page has one line per task with its steps (Code, Review, Checks), each a link to that agent's log,
 fix rounds and list price (`+`: a model in it has no price), the log as it grows, review reports, model handovers, and links to its pull requests and
 the last GitHub issue it named.

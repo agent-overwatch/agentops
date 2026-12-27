@@ -1176,6 +1176,11 @@ def _reap(children, spawn=None):
         if proc.poll() is None:
             continue
         children.pop(path)
+        try:
+            if load_task(path)["status"] in ("cancelled", "todo"):       # the user stopped it, and may have asked for it again
+                continue
+        except (OSError, UnicodeDecodeError, ValueError):
+            pass
         out = ""
         try:
             out = proc.communicate()[0] or ""
@@ -1362,6 +1367,7 @@ def main():
         ap.error("--resume and --notes go together")
     config.use(a.repo)                           # the repository's own settings, for this process and its workers
     os.environ[usage.TASK] = os.path.abspath(a.task)       # so the reviews are counted with the task too
+    os.environ[usage.LOOP] = str(os.getpid())
     if load_task(a.task)["type"] not in ("development", "join"):
         ap.error("that is a question, not a coding task: run python ask.py --task FILE")
     if __name__ == "__main__":                    # never for the watcher, whose tasks may outlive it, or inside a test

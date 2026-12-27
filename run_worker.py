@@ -286,7 +286,7 @@ def main():
                                 # what dashboard.py needs to stop or re-run this run
                                 "pid": os.getpid(), "task": os.path.abspath(a.task), "tier": tier,
                                 "notes": a.notes and os.path.abspath(a.notes), "ponytail": not a.no_ponytail,
-                                "session": session_id(),
+                                "session": session_id(), **usage.owner(),
                                 "given": extras.given(extra) + ["lessons"] * os.path.isfile(extras.lessons_path(worktree)),
                                 "skills": extra["skills"] + ([] if a.no_ponytail else ["ponytail"])}, reviewing)
         found = as_review(st["text"]) if reviewing and status == "done" else None
