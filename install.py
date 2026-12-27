@@ -14,6 +14,7 @@ import sys
 
 import config
 import harness
+import hosts
 import setup_opencode
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -52,6 +53,10 @@ def notes(cfg):
                    "the project: AgentOps cannot limit that")
     if not cfg["repos"]:
         out.append("no repos: in the settings, so the watcher has nothing to watch")
+    for name, entry in cfg["repos"].items():
+        if os.path.isdir(entry["path"]) and not hosts.repo_of(entry["path"]) and config.load(name)["pull_requests"] == "auto":
+            out.append(f"repos.{name}: pull_requests is auto but the folder has no GitHub or Azure DevOps origin: "
+                       f"add one, or set pull_requests: ask for it")
     return out
 
 
@@ -64,13 +69,22 @@ def write_settings(copilot):
     return True
 
 
+def git_missing():
+    """How to install git here; only Windows is tested, the others are best guesses."""
+    if sys.platform == "win32":
+        return "git is missing: winget install -e --id Git.Git"
+    if sys.platform == "darwin":
+        return "git is missing: brew install git"
+    return "git is missing: install it with your package manager, for example sudo apt install git"
+
+
 def problems(copilot):
     """What still stops a task from running, each with what to do about it."""
     found = []
     if sys.version_info < (3, 11):
         found.append("Python 3.11 or newer is needed")
     if not shutil.which("git"):
-        found.append("git is missing: winget install -e --id Git.Git")
+        found.append(git_missing())
     if not os.path.isfile(config.PATH):
         return found + ([] if shutil.which("opencode") else [GET["opencode"]]) + ["no settings file yet: run python install.py (add --copilot for GitHub Copilot only)"]
     try:

@@ -41,6 +41,11 @@ def folder(path):
     return re.split(r"[\\/]", path.rstrip("\\/"))[-1]
 
 
+def project(cwd):
+    """The repository's folder name, also for a session that works in one of its worktrees."""
+    return folder(re.split(r"[\\/]\.claude[\\/]worktrees[\\/]", cwd)[0]) if cwd else ""
+
+
 def readable(notes):
     """The reviewer's "In plain words" bullets if it wrote them, else the notes without the markdown signs."""
     text = re.sub(r"(?m)^#+ *|\*\*|`", "", re.sub(r"(?m)^( *)[-*] ", "\\1\u2022 ", notes))

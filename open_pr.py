@@ -35,10 +35,11 @@ def mark_ready(worktree, task, verdict):
 
 
 def waiting(worktree):
-    """True for a branch marked ready whose pull request was not opened from here yet."""
+    """True for a branch marked ready that was neither merged on the dashboard nor given a pull request from here."""
     try:
         with open(_marker(worktree), encoding="utf-8") as f:
-            return not json.load(f).get("pull_request")
+            found = json.load(f)
+        return not (found.get("pull_request") or found.get("merged"))
     except (OSError, ValueError, AttributeError):
         return False
 

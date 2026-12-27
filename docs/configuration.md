@@ -3,7 +3,8 @@
 `python agentops.py init` writes a short settings file; this page covers what else it can hold.
 
 Everything is in `~/.agentops/config.yaml`; `config.example.yaml` shows every setting. A project you download cannot
-change it. `python agentops.py doctor` lists what is missing, and names it does not know, so a typing mistake does not
+change it. Most of it can be changed on the dashboard's Settings page, which keeps your comments; tokens and the
+commands of tool servers only in the file itself. `python agentops.py doctor` lists what is missing, and names it does not know, so a typing mistake does not
 pass unnoticed.
 
 ## Roles, harnesses and models
@@ -62,7 +63,8 @@ repos:
       pull_requests: auto
       roles: {coder: {models: [github-copilot/gpt-6-luna]}}
 ```
-Can hold `roles`, `task_types`, `pull_requests`, `unblock_attempts` and `unblock_model`. A list replaces the general one.
+Can hold `roles`, `task_types`, `pull_requests`, `questions`, `unblock_attempts`, `unblock_model`, `skills` and `knowledge_bases`. A list replaces the general one.
+The watcher reads this list again at every scan, so a repository you add or remove counts without a restart.
 
 ## Limits
 
@@ -70,27 +72,57 @@ Can hold `roles`, `task_types`, `pull_requests`, `unblock_attempts` and `unblock
 limits:
   openrouter_daily_usd: 2.50     # the dashboard warns at this; AGENTOPS_DAILY_BUDGET overrides it
   stop_at_budget: false          # true: no new worker, question or plan starts once it is spent
+  tasks_per_day: 0               # most tasks the watcher starts in a local day, coding and questions (0-1000); 0 is no limit
   fix_rounds: 2                  # tries to fix what the gate, checks or final review found (0-5)
   worker_minutes: 40             # longest time for one model
   stall_seconds: 300             # silence before the next model takes over
 ```
-Only what OpenRouter reports as charged counts. Subscriptions (Claude, Codex, Copilot) have limits of their own.
+Only what OpenRouter reports as charged counts toward `openrouter_daily_usd`; subscriptions (Claude, Codex, Copilot) have
+limits of their own there. `tasks_per_day` works for every provider: it counts the different tasks started today (from
+`logs/usage.jsonl`, plus the ones running now), and leaves further `todo` tasks waiting until the next local day. A task
+that already started today may start again, for example on a retry.
+
+## How much it asks you
+
+`questions` says what the final review may settle without you, for all repositories or one:
+
+- `all`: every open point is a question, and the task waits for your answer.
+- `important` (default): the reviewer decides small things (a wording, a limit, an edge case) the way that changes least, and asks
+  about what you would clearly notice or could not easily undo.
+- `stuck`: it asks only when there is no way to go on. A single question with suggested answers gets the first one.
+
+Money, deleting, publishing, merging, pull requests, passwords, private data and security are always asked, whatever the
+setting: `decisions.py` turns such a decision back into a question by the words in it, also when the model did not. That check
+knows English words only. What was decided is in the task's report and on the dashboard, where you can change it.
+
+## Bars on the timeline
+
+```yaml
+timeline:
+  waiting: soft                  # tasks that wait for you: soft, line, fade, outline or stripes
+  running: glow                  # agents at work: glow or stripes
+```
+For the whole computer. The dashboard's **Settings** page shows a sample of each and changes them with a click.
 
 ## Safety
 - The worker's environment drops GitHub, Fly, AWS, Azure, Litestream, admin and Sentry variables, and the model keys of
   the other harnesses.
 - `gate.py` fails the run if files outside `allowed` changed, a line looks like a credential, or a check fails.
 - Workers never commit, push or merge. `finish.py` commits on the task's own branch.
+- Programs that a worker or a check starts and leaves running are stopped when the run ends, and named under "Left
+  running" in its result and in the task's report (Windows). One started through Task Scheduler, a service or WMI is not
+  caught.
 - `checks` and `finish` commands run on your computer as you. Read those in a plan or a task you did not write.
 
 ## Skills, knowledge and tools
 
 Under any role, and under `task_types`:
 
-- `skills`: names (looked up in your `.claude/skills` and OpenCode skills folders, then the project's) or folder paths.
+- `skills`: names (looked up in your `.claude/skills` and OpenCode skills folders, `~/.agentops/skills`, then the project's) or folder paths.
   Their text is added to that role's prompt, and a worker with a list cannot load other skills.
 - `knowledge`: files to add to the prompt, relative to the project or full paths. Up to 40,000 characters each.
-- `knowledge_bases`: full paths to index files. The role's prompt gets the index, and the documents in that folder are
+- `knowledge_bases`: full paths to folders of documents, or to an index file in one. The role's prompt gets the index (that file, the
+  folder's `index.md`, or a list of file names and titles made for the run), and the documents in that folder are
   copied into the worktree (hidden from git) to open as needed. Up to 20 MB each. Everything a role reads goes to its
   model provider, so check that your documents may be sent there.
 - `tools`: MCP servers in OpenCode's format, for the coder and reviewer (task types: next section). Servers in your own OpenCode settings stay
@@ -100,9 +132,24 @@ A name or file that does not exist stops the run with a message.
 
 **Per task.** A task header can add `skills:`, `knowledge:` and `knowledge_bases:` (comma-separated) to what its roles
 already have. A task can only name skills, files inside the project, and bases listed under the top-level
-`knowledge_bases:` setting (`name: path/to/index.md`), never other paths. The reviewer and final review get the same.
+`knowledge_bases:` setting (`name: path/to/folder`), never other paths. The reviewer and final review get the same.
 
-**What was used.** Each worker card on the dashboard shows what it was given and which knowledge base documents it
+**The planner's choice.** `plan.py` may give a task at most two skills and two knowledge bases, and only ones you offer:
+
+```yaml
+skills:
+  offer:
+    systematic-debugging:                  # empty: the skill's own description says when to use it
+    house-style: any change to a page a customer sees
+  folders: [C:/Users/you/notes]            # where the dashboard's search looks besides the usual places
+knowledge_bases:
+  payments: C:/docs/payments
+```
+
+**Finding them.** The dashboard's Skills page scans this computer for both and puts one to use with a click; see
+[the dashboard](dashboard.md).
+
+**What was used.** Each agent's page on the dashboard shows what it was given and which knowledge base documents it
 opened. A document that was listed by another command than `read` or a shell command is not counted.
 
 ## Support, investigation and other tasks
@@ -136,6 +183,17 @@ task_types:
   investigation:
     tools: [ado]
 ```
+
+A server you already use in OpenCode or Claude Code (your own settings there, not a project's) does not have to be described again:
+
+```yaml
+mcp_servers:
+  issue-tracker:
+    from: claude-code                   # or opencode
+    allow: [list_issues]
+```
+Its command and token stay where they are and are read each time. Capitals and `_` in its name become small letters and `-`. The dashboard's Settings
+page writes this for you. If the server is removed there, AgentOps says so and goes on without it.
 
 `python mcp_tools.py list` starts each local server and saves its tool names; the dashboard shows them as allowed or
 blocked. Listing remote servers is not supported yet. Your main OpenCode chat has its own MCP settings.

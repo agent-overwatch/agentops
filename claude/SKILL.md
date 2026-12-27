@@ -19,8 +19,8 @@ AgentOps is installed in {HERE}. You plan and review; its workers write the code
    - The cause is not known yet: investigate first. A coding task `after` an investigation gets what it found.
    `python "{HERE}/plan.py" --repo <repo> --goal-file <file>` can make the plan for you: it writes `PLAN.md` and the task
    files, checks that no two overlap, and starts nothing until you run it with `--start <name>`. Show the user the plan first.
-3. Write one task file per piece in the target repository's `tasks/` folder (or the folder `repos:` in
-   `~/.agentops/config.yaml` names for it), as `tasks/<name>.md`:
+3. Write one task file per piece in the target repository's `tasks/` folder, or the one `python "{HERE}/ask.py" --list` shows for
+   it, as `<name>.md`. Never open `~/.agentops/config.yaml` for this: it can hold tokens.
 
 ```
 ---

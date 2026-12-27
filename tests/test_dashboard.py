@@ -188,7 +188,7 @@ def test_state_links_worker_to_its_session(tmp_path, monkeypatch):
     assert [t["handovers"] for t in tasks] == [[], []]
     assert [a["returned"] for a in tasks[0]["agents"] if a["title"] == "Bug review"] == ["found 2"]
     assert sorted(l["name"] for l in tasks[0]["lanes"]) == ["in-s1", "p"]
-    assert tasks[1]["lanes"] == []
+    assert [l["name"] for l in tasks[1]["lanes"]] == ["loose"]
 
 
 def test_an_unreadable_transcript_does_not_hide_the_others(tmp_path, monkeypatch):
@@ -366,7 +366,8 @@ def test_taskfiles_names_a_file_relative_to_a_tasks_folder_outside_the_repositor
 def test_a_bad_settings_file_still_gives_a_200_with_the_message(tmp_path, monkeypatch, error):
     monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
     monkeypatch.setattr(claude_code, "CLAUDE", str(tmp_path / "claude"))
-    monkeypatch.setattr(dashboard.config, "load", lambda: (_ for _ in ()).throw(error))
+    monkeypatch.setattr(dashboard.config, "PATH", str(tmp_path / "none.yaml"))
+    monkeypatch.setattr(dashboard.config, "load", lambda *a: (_ for _ in ()).throw(error))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
     monkeypatch.setattr(dashboard, "PORT", server.server_port)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -380,16 +381,86 @@ def test_a_bad_settings_file_still_gives_a_200_with_the_message(tmp_path, monkey
     assert res.status == 200 and body["settings_error"] == str(error) and body["taskfiles"] == []
 
 
+def test_the_settings_in_the_state_never_contain_secrets(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    monkeypatch.setattr(claude_code, "CLAUDE", str(tmp_path / "claude"))
+    path = tmp_path / "config.yaml"
+    path.write_text("""
+azure_devops:
+  token: fake-azure-token
+mcp_servers:
+  docs:
+    type: local
+    command: [srv]
+    environment: {DOCS_KEY: fake-mcp-secret}
+    allow: [read]
+roles:
+  coder:
+    tools:
+      docs:
+        type: local
+        command: [docs]
+        environment: {API_KEY: fake-tools-secret}
+task_types:
+  investigation:
+    tools: [docs]
+repos:
+  shop:
+    path: C:/shop
+    settings:
+      pull_requests: auto
+""", encoding="utf-8")
+    monkeypatch.setattr(dashboard.config, "PATH", str(path))
+    data = dashboard.state(24)
+    text = json.dumps(data)
+    for secret in ("fake-azure-token", "fake-mcp-secret", "fake-tools-secret"):
+        assert secret not in text
+    assert "task_types.investigation.models" in {r["setting"] for r in data["settings"]["scopes"][0]["rows"]}
+    [_, shop] = data["settings"]["scopes"]
+    assert shop["name"] == "shop" and shop["differs"] is True
+    assert shop["place"] == [
+        {"setting": "path", "value": os.path.abspath("C:/shop"), "source": "your settings"},
+        {"setting": "tasks", "value": os.path.join(os.path.abspath("C:/shop"), "tasks"), "source": "your settings"}]
+    assert [(r["setting"], r["value"], r["source"]) for r in shop["rows"] if r["set"]] == [("pull_requests", "auto", "this repository")]
+
+
+def test_a_bad_repository_setting_does_not_blank_the_board(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    monkeypatch.setattr(claude_code, "CLAUDE", str(tmp_path / "claude"))
+    path = tmp_path / "config.yaml"
+    path.write_text("repos:\n  shop:\n    path: C:/shop\n    settings:\n      roles: {coder: {harness: cursor}}\n",
+                    encoding="utf-8")
+    monkeypatch.setattr(dashboard.config, "PATH", str(path))
+    data = dashboard.state(24)
+    assert data["repos"] == ["shop"] and data["settings"] is None
+    assert "roles.coder.harness must be one of" in data["settings_error"]
+
+
+def test_a_bad_repository_setting_shows_beside_the_warnings(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    monkeypatch.setattr(claude_code, "CLAUDE", str(tmp_path / "claude"))
+    path = tmp_path / "config.yaml"
+    path.write_text("unknown_key: 1\nrepos:\n  shop:\n    path: C:/shop\n"
+                    "    settings:\n      roles: {coder: {harness: cursor}}\n", encoding="utf-8")
+    monkeypatch.setattr(dashboard.config, "PATH", str(path))
+    data = dashboard.state(24)
+    assert data["settings"] is None
+    assert "unknown setting unknown_key" in data["settings_error"]
+    assert "roles.coder.harness must be one of" in data["settings_error"]
+
+
 def test_parallel_workers_become_lanes():
     def agent(role, state, start, seconds, worktree, task="", model="m", cost=0.0, revision=False):
         return {"role": role, "state": state, "start": start, "seconds": seconds, "worktree": worktree,
                 "task": task, "model": model, "cost": cost, "revision": revision}
 
     lanes = dashboard.lanes
-    assert lanes([agent("Coding", "passed", 0, 10, "wt05", "05-floor-defenses"),
-                  agent("Reviews", "done", 20, 10, "wt05", "review")]) == []
-    assert lanes([agent("Coding", "passed", 0, 10, "wt05", "05-floor-defenses"),
-                  agent("Coding", "passed", 1000, 10, "wt06", "06-start-menu")]) == []
+    alone = lanes([agent("Coding", "passed", 0, 10, "wt05", "05-floor-defenses"),
+                   agent("Reviews", "done", 20, 10, "wt05", "review")])
+    assert [l["name"] for l in alone] == ["05-floor-defenses"]
+    apart = lanes([agent("Coding", "passed", 0, 10, "wt05", "05-floor-defenses"),
+                   agent("Coding", "passed", 1000, 10, "wt06", "06-start-menu")])
+    assert [l["name"] for l in apart] == ["06-start-menu"]       # only the latest batch
     late = lanes([agent("Coding", "passed", 0, 10, "wt05"), agent("Coding", "coding", 130, 10, "wt04")])
     assert [l["name"] for l in late] == ["wt05", "wt04"]      # started 2 minutes after: still the same batch
     agents = [
@@ -421,6 +492,67 @@ def test_parallel_workers_become_lanes():
     subagent = {"role": "Reviews", "state": "reviewing", "start": 0, "model": "m"}
     got = lanes([subagent, agent("Coding", "passed", 0, 10, "wt05"), agent("Coding", "passed", 0, 10, "wt06")])
     assert [l["name"] for l in got] == ["wt05", "wt06"]
+
+
+def test_each_step_of_a_lane_names_the_run_behind_it():
+    def run(role, state, start, rid):
+        return {"role": role, "state": state, "start": start, "seconds": 5, "worktree": "wt", "task": "a", "model": "m",
+                "cost": 0, "revision": False, "id": rid}
+
+    def steps(*agents):
+        return [(s["name"], s["state"], s["id"]) for s in dashboard.lanes(list(agents))[0]["steps"]]
+
+    code, review = run("Coding", "passed", 0, "c1"), run("Reviews", "done", 10, "r1")
+    assert steps(run("Coding", "coding", 0, "c1")) == [("Code", "live", "c1"), ("Review", "todo", None), ("Checks", "todo", None)]
+    assert steps(code, review) == [("Code", "done", "c1"), ("Review", "done", "r1"), ("Checks", "done", "c1")]
+    assert steps(run("Coding", "checks failed", 0, "c1"))[2] == ("Checks", "failed", "c1")
+    assert steps(run("Coding", "failed", 0, "c1"))[0] == ("Code", "failed", "c1")
+    # sent back to the coder: the earlier review can still be read, but it is not this round's
+    assert steps(code, review, run("Coding", "coding", 20, "c2")) == [
+        ("Code", "live", "c2"), ("Review", "todo", "r1"), ("Checks", "todo", None)]
+
+
+def test_a_question_is_a_lane_with_its_answer_and_review():
+    def run(role, state, start, rid, title):
+        return {"role": role, "state": state, "start": start, "seconds": 5, "worktree": "tmp1", "model": "m", "cost": 0, "id": rid,
+                "title": title}
+    ask = run("Helpers", "done", 0, "i1", "investigation: What happens at night?")
+    [lane] = dashboard.lanes([ask, run("Reviews", "done", 9, "r1", "review of investigation: What happens at night?")])
+    assert (lane["title"], lane["state"]) == ("What happens at night?", "done")
+    assert [(s["name"], s["state"], s["id"]) for s in lane["steps"]] == [("Answer", "done", "i1"), ("Review", "done", "r1")]
+    [lane] = dashboard.lanes([dict(ask, state="answering")])
+    assert lane["state"] == "answering" and [s["state"] for s in lane["steps"]] == ["live", "todo"]
+
+
+@pytest.mark.parametrize("status, live, shown", [
+    ("done", False, "done"), ("blocked", False, "needs you"), ("cancelled", False, "cancelled"), ("todo", False, "queued"),
+    ("running", False, "working"), ("diagnosing", False, "working"), ("", False, "reviewed"), ("done", True, "reviewing")])
+def test_a_lane_ends_as_its_task_file_says(tmp_path, status, live, shown):
+    file = tmp_path / "a.md"
+    file.write_text(f"---\ntitle: A\nstatus: {status}\n---\nx\n", encoding="utf-8")
+    lane = {"state": "reviewing" if live else "reviewed", "live": live, "kind": "idle",
+            "steps": [{"name": "Review", "state": "todo", "id": "r1"}, {"name": "Checks", "state": "todo", "id": None}]}
+    dashboard.settle(lane, str(file))
+    assert lane["state"] == shown
+    # the final check read the last fix, so no round is open any more
+    assert [s["state"] for s in lane["steps"]] == ["done" if shown == "done" else "todo", "todo"]
+    dashboard.settle(lane, str(tmp_path / "gone.md"))        # a task file that is gone changes nothing
+    assert lane["state"] == shown
+
+
+def test_the_line_of_a_session_links_each_stage_to_its_log():
+    task = {"id": "s1", "prs": [{"url": "https://x/pull/1", "label": "x"}], "coded": True, "agents": [
+        {"role": "Reviews", "id": "r1", "start": 1}, {"role": "Reviews", "id": "r2", "start": 2}],
+        "pipeline": {"stage": 2, "kind": "reviewing"}}
+    assert [(s["name"], s["state"], s.get("id"), s.get("url")) for s in dashboard.stages(task)] == [
+        ("Plan", "done", "s1", None), ("Code", "done", "s1", None), ("Review", "live", "r2", None),
+        ("Checks", "todo", None, None), ("PR", "todo", None, "https://x/pull/1")]
+    # a pull request does not mean that anything was reviewed or checked here
+    assert [s["state"] for s in dashboard.stages(dict(task, agents=[], pipeline={"stage": 4, "kind": "pr"}))] == [
+        "done", "done", "todo", "todo", "done"]
+    alone = dashboard.stages(dict(task, agents=[], pipeline={"stage": 2, "kind": "reviewing"}))      # Claude reviews itself
+    assert (alone[2]["state"], alone[2]["id"]) == ("live", "s1")
+    assert dashboard.stages(dict(task, pipeline={"stage": None, "kind": "idle"})) == []
 
 
 def test_branch_summary_is_plain_words():
@@ -463,6 +595,26 @@ def test_blocked_tasks_wait_for_an_answer(tmp_path, monkeypatch):
     assert [b["id"] for b in items] == [new] and old != new
     assert items[0]["title"] == "Demo page" and items[0]["questions"] == ["sidebar or tabs?"]
     assert "The page works." in items[0]["message"] and "- branch" not in items[0]["message"]
+
+
+def test_a_block_that_quotes_the_worker_still_waits(tmp_path, monkeypatch):
+    """The message can hold the worker's own result, which has a status line too: the report's own line counts."""
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    rid = blocked_report(tmp_path)
+    path = tmp_path / "logs" / f"{rid}.md"
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "- message: verdict: VERDICT: FAIL\n", "- message: worker: # Demo\n\n- status: **FAIL: gate**\n"
+        "- task: `x.md` (revision round)\n- worktree: `gone`\n"), encoding="utf-8")
+    assert [b["id"] for b in dashboard.blocked_tasks()] == [rid]
+
+
+@pytest.mark.parametrize("status, waits", [("blocked", True), ("done", False), ("running", False), ("todo", False),
+                                           ("diagnosing", False), ("cancelled", False)])
+def test_a_task_that_went_on_no_longer_waits(tmp_path, monkeypatch, status, waits):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    blocked_report(tmp_path)
+    (tmp_path / "task.md").write_text(f"---\ntitle: Demo page\nstatus: {status}\n---\nDo it.\n", encoding="utf-8")
+    assert bool(dashboard.blocked_tasks()) is waits
 
 
 def test_answer_resumes_the_loop_once(tmp_path, monkeypatch):
@@ -682,6 +834,128 @@ def test_fix_notes_start_a_worker(tmp_path, monkeypatch):
     assert len(started) == 2
 
 
+def board_with_sessions(tmp_path, monkeypatch, **sessions):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    monkeypatch.setattr(claude_code, "CLAUDE", str(tmp_path / "claude"))
+    (tmp_path / "logs").mkdir(exist_ok=True)
+    for sid, says in sessions.items():
+        write(str(tmp_path / "claude" / "p" / f"{sid}.jsonl"), assistant("end_turn", text(says)))
+
+
+def test_a_closed_session_stays_away_until_it_is_reopened(tmp_path, monkeypatch):
+    board_with_sessions(tmp_path, monkeypatch, s1="Shall I go on?", s2="Done.")
+    rid = blocked_report(tmp_path)
+    (tmp_path / "task.md").write_text("---\ntitle: Demo page\nstatus: blocked\nfrom: s1\n---\nDo it.\n", encoding="utf-8")
+    assert [b["id"] for b in dashboard.state()["blocked"]] == [rid]
+    assert dashboard.act("close", "nope") == (False, "no such session")
+    assert dashboard.act("close", "s1") == (True, "closed")
+
+    data = dashboard.state()
+    assert [t["id"] for t in data["tasks"]] == ["s2"] and data["blocked"] == []      # what it asked goes with it
+    assert [(c["id"], c["title"]) for c in data["closed"]] == [("s1", "s1")]
+    # new work does not bring it back, or notify
+    write(str(tmp_path / "claude" / "p" / "s1.jsonl"), assistant("end_turn", text("And now, which one?"), mid="m2"))
+    assert dashboard.new_alerts(dashboard.state()["tasks"], {}) == []
+
+    assert dashboard.act("reopen", "s1") == (True, "reopened") and dashboard.act("reopen", "s1")[0] is False
+    data = dashboard.state()
+    assert {t["id"] for t in data["tasks"]} == {"s1", "s2"} and data["closed"] == [] and len(data["blocked"]) == 1
+
+
+def test_closing_the_workers_without_a_session_keeps_new_ones(tmp_path, monkeypatch):
+    board_with_sessions(tmp_path, monkeypatch)
+
+    def worker(name, at):
+        write(str(tmp_path / "logs" / f"{name}-20260101-000000.jsonl"),
+              {"type": "agentops_start", "model": "m", "at": at, "title": name, "worktree": name})
+    worker("old", "2026-01-01T00:00:00")
+    assert dashboard.act("close", "standalone-workers")[0]
+    assert dashboard.state()["tasks"] == []
+    worker("new", "2099-01-01T00:00:00")
+    [group] = dashboard.state()["tasks"]
+    assert group["id"] == "standalone-workers" and [a["title"] for a in group["agents"]] == ["new"]
+    assert dashboard.act("reopen", "standalone-workers")[0]
+    assert len(dashboard.state()["tasks"][0]["agents"]) == 2
+
+
+def test_a_dismissed_question_is_gone_until_the_session_asks_another(tmp_path, monkeypatch):
+    board_with_sessions(tmp_path, monkeypatch, s1="Shall I go on?")
+    rid = blocked_report(tmp_path)
+    assert dashboard.state()["tasks"][0]["urgent"] is True
+    assert dashboard.act("dismiss", "s1") == (True, "dismissed") and dashboard.act("dismiss", rid)[0]
+    assert dashboard.act("dismiss", "nope") == (False, "nothing is waiting under that name")
+    data = dashboard.state()
+    assert data["tasks"][0]["urgent"] is False and data["blocked"] == [] and data["dismissed"] == 2
+    write(str(tmp_path / "claude" / "p" / "s1.jsonl"), assistant("end_turn", text("Or this way?"), mid="m2"))
+    data = dashboard.state()
+    assert data["tasks"][0]["urgent"] is True and data["dismissed"] == 1
+    assert dashboard.act("restore", "") == (True, "1 shown again")
+    assert [b["id"] for b in dashboard.state()["blocked"]] == [rid]
+
+
+def test_a_damaged_board_file_closes_nothing(tmp_path, monkeypatch):
+    board_with_sessions(tmp_path, monkeypatch, s1="Done.")
+    for broken in ("{", "[]", '{"closed": 3}', '{"closed": {"s1": 3}, "dismissed": []}'):
+        (tmp_path / "logs" / "board.json").write_text(broken, encoding="utf-8")
+        assert [t["id"] for t in dashboard.state()["tasks"]] == ["s1"]
+
+
+def test_an_agent_page_gets_the_whole_log_and_what_the_checks_said(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    write(str(tmp_path / "logs" / "w-20260101-000000.jsonl"), *[
+        {"type": "tool_use", "part": {"type": "tool", "tool": "read", "state": {"input": {"filePath": f"f{i}"}}}}
+        for i in range(900)])
+    assert len(dashboard.agent_log("w-20260101-000000")) == 900
+    assert dashboard.agent_result("w-20260101-000000") == ""
+    (tmp_path / "logs" / "w-20260101-000000.result.md").write_text(
+        "# T\n\n- status: **FAIL: gate**\n\n## Models\n- m: done\n\n## Gate: FAIL, 1 files changed\n- a.py\n\n"
+        "## Checks\n- FAILED: `pytest`\n\n## Worker summary\n\nHi\n", encoding="utf-8")
+    assert dashboard.agent_result("w-20260101-000000") == (
+        "Gate: FAIL, 1 files changed\n- a.py\n\nChecks\n- FAILED: `pytest`")
+    assert dashboard.agent_result("../w-20260101-000000") == ""
+
+
+def test_several_sessions_close_at_once(tmp_path, monkeypatch):
+    board_with_sessions(tmp_path, monkeypatch, s1="Done.", s2="Done.", s3="Done.")
+    assert dashboard.act("close", "s1,s3") == (True, "closed")
+    assert [t["id"] for t in dashboard.state()["tasks"]] == ["s2"]
+
+
+def test_a_worker_of_a_closed_session_stays_away_when_the_session_is_too_old_to_list(tmp_path, monkeypatch):
+    board_with_sessions(tmp_path, monkeypatch, s1="Done.")
+    dashboard.act("close", "s1")
+    os.remove(tmp_path / "claude" / "p" / "s1.jsonl")
+    write(str(tmp_path / "logs" / "w-20260101-000000.jsonl"),
+          {"type": "agentops_start", "model": "m", "at": "2026-01-01T00:00:00", "title": "w", "worktree": "w", "session": "s1"})
+    assert dashboard.state()["tasks"] == []
+
+
+def test_the_server_sends_the_page_and_an_agents_log(tmp_path, monkeypatch):
+    board_with_sessions(tmp_path, monkeypatch)
+    write(str(tmp_path / "logs" / "w-20260101-000000.jsonl"), start_event(tmp_path),
+          {"type": "text", "part": {"type": "text", "text": "hi"}})
+    server = http.server.HTTPServer(("127.0.0.1", 0), dashboard.Handler)
+    monkeypatch.setattr(dashboard, "PORT", server.server_port)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def get(path):
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_port)
+        connection.request("GET", path)
+        return connection.getresponse().read().decode()
+    try:
+        assert dashboard.TOKEN in get("/") and "__TOKEN__" not in get("/")
+        assert json.loads(get("/api/log?id=w-20260101-000000")) == {"lines": ["says: hi"], "result": ""}
+    finally:
+        server.shutdown()
+
+
+def test_a_session_in_a_worktree_is_filed_under_its_repository(tmp_path, monkeypatch):
+    monkeypatch.setattr(claude_code, "CLAUDE", str(tmp_path / "claude"))
+    for sid, cwd in (("s1", "C:\\x\\shop\\.claude\\worktrees\\fix-1"), ("s2", "/x/shop"), ("s3", "/x/shop/.claude/worktrees/a/src")):
+        write(str(tmp_path / "claude" / "p" / f"{sid}.jsonl"), dict(assistant("end_turn", text("ok")), cwd=cwd))
+    assert {t["project"] for t in claude_code.sessions(24, time.time()).values()} == {"shop"}
+
+
 def test_suggested_answers_are_read_from_the_report(tmp_path, monkeypatch):
     monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
     rid = blocked_report(tmp_path)
@@ -763,3 +1037,198 @@ def test_answers_are_compressed_for_a_browser_that_can_unpack_them(monkeypatch):
         assert get({}) == (None, json.dumps({"tasks": ["x" * 5000]}).encode())
     finally:
         server.shutdown()
+
+
+def watcher_board(tmp_path, monkeypatch, running):
+    """A board with nothing real in it, and a fake look at the watcher's lock that answers `running`."""
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    monkeypatch.setattr(claude_code, "CLAUDE", str(tmp_path / "claude"))
+    monkeypatch.setattr(dashboard.config, "load", lambda: {"repos": {}, "warnings": [], "task_types": {}})
+    monkeypatch.setattr(dashboard.config, "settings_rows", lambda: [])
+    monkeypatch.setattr(dashboard.mcp_tools, "view", lambda *a: [])
+    monkeypatch.setattr(dashboard.opencode, "sessions", lambda *a: {})
+    dashboard._WATCH[:] = [0.0, False]             # start each reading from a fresh look
+    monkeypatch.setattr(dashboard, "look_watcher", lambda: running)
+
+
+def test_state_carries_whether_the_watcher_runs(tmp_path, monkeypatch):
+    watcher_board(tmp_path, monkeypatch, True)
+    assert dashboard.read_state(24)["watcher"] is True
+    watcher_board(tmp_path, monkeypatch, False)
+    assert dashboard.read_state(24)["watcher"] is False
+
+
+def test_one_look_at_the_lock_serves_the_page_and_the_notifier(monkeypatch):
+    calls = []
+    dashboard._WATCH[:] = [0.0, False]
+    monkeypatch.setattr(dashboard, "look_watcher", lambda: calls.append(1) or True)
+    assert dashboard.watcher_status() is True
+    assert dashboard.watcher_status() is True      # the same answer, without a second look
+    assert dashboard.watcher_running() is True     # a direct look is fresh, but the state keeps the reuse
+    assert len(calls) == 2                         # one look for the state, one for the direct ask
+
+
+def sent_notices(monkeypatch):
+    sent = []
+    monkeypatch.setattr(dashboard, "notify", lambda title, text: sent.append(title))
+    return sent
+
+
+def test_a_watcher_that_stops_notifies_once(tmp_path, monkeypatch):
+    sent, notice = sent_notices(monkeypatch), dashboard.WatcherNotice()
+
+    def look(running):
+        watcher_board(tmp_path, monkeypatch, running)
+        notice.look(dashboard.state()["watcher"])
+
+    look(True)
+    look(False)                                     # a restart takes a moment: one missed look is not news
+    assert sent == []
+    look(False)                                     # two looks in a row find it stopped
+    assert sent == ["Watcher stopped"]
+    look(False)                                     # nothing more until it has run in between
+    assert sent == ["Watcher stopped"]
+    look(True)
+    look(False)
+    look(False)
+    assert sent == ["Watcher stopped", "Watcher stopped"]
+
+
+def test_a_watcher_already_stopped_at_the_start_is_not_news(tmp_path, monkeypatch):
+    sent, notice = sent_notices(monkeypatch), dashboard.WatcherNotice()
+    for running in (False, False, False):
+        watcher_board(tmp_path, monkeypatch, running)
+        notice.look(dashboard.state()["watcher"])
+    assert sent == []
+
+
+def decided_board(tmp_path, monkeypatch):
+    """A watched repository `shop` with one finished task whose reviewer decided one thing and asked another."""
+    board_with_sessions(tmp_path, monkeypatch)
+    repo = tmp_path / "repo"
+    (repo / "tasks").mkdir(parents=True)
+    task = repo / "tasks" / "slug.md"
+    task.write_text("---\ntitle: Short names\nallowed: src/*\nchecks: python -m pytest -q\ntier: cheap\nstatus: done\n---\nCut them.\n", encoding="utf-8")
+    monkeypatch.setattr(dashboard.config, "load", lambda *a: {"repos": {"shop": {"path": str(repo), "tasks": str(repo / "tasks")}}})
+    monkeypatch.setattr(dashboard, "task_paths", lambda repos: {"shop/slug": str(task)})
+    monkeypatch.setattr(dashboard, "look_watcher", lambda: True)
+    rid = blocked_report(tmp_path, status="ready", **{"task.md": task})
+    with open(tmp_path / "logs" / f"{rid}.md", "a", encoding="utf-8") as f:
+        f.write("\n## Decided for the user\n\n- DECIDED: How long may a name be? -> 200 characters, as elsewhere\n")
+    return repo, task, rid
+
+
+def test_what_was_decided_for_the_user_is_listed_until_they_have_seen_it(tmp_path, monkeypatch):
+    _, _, rid = decided_board(tmp_path, monkeypatch)
+    items = dashboard.state()["decided"]
+    assert [(i["title"], i["question"], i["answer"]) for i in items] == [
+        ("Short names", "How long may a name be?", "200 characters, as elsewhere"), ("Short names", "sidebar or tabs?", "")]
+    blocked_report(tmp_path, "loop-demo-20261216-130000", status="ready", **{"task.md": tmp_path / "repo/tasks/slug.md"})
+    assert len(dashboard.state()["decided"]) == 2                   # a later run says it again: still one line
+    assert dashboard.act("seen", "loop-other-1")[0] is False
+    assert dashboard.act("seen", ",".join(i["id"] for i in dashboard.state()["decided"])) == (True, "2 put away")
+    data = dashboard.state()
+    assert data["decided"] == [] and data["dismissed"] == 0
+
+
+def test_changing_a_decision_writes_a_small_follow_up_task(tmp_path, monkeypatch):
+    repo, task, _ = decided_board(tmp_path, monkeypatch)
+    item = dashboard.state()["decided"][0]
+    assert dashboard.act("change", item["id"], " ")[0] is False and dashboard.act("change", "x", "80")[0] is False
+    ok, message = dashboard.act("change", item["id"], "80 characters\n--- and no more")
+    assert ok and message == "created slug-change.md"
+    made = dashboard.load_task(str(repo / "tasks" / "slug-change.md"))
+    assert (made["status"], made["allowed"], made["checks"], made["after"]) == ("todo", ["src/*"], ["python -m pytest -q"], ["slug"])
+    assert made["title"] == "Change: How long may a name be?"
+    assert "200 characters, as elsewhere" in made["body"] and "80 characters\n--- and no more" in made["body"] and "Cut them." in made["body"]
+    assert [i["question"] for i in dashboard.state()["decided"]] == ["sidebar or tabs?"]        # it is on its way
+    left = dashboard.state()["decided"][0]
+    assert dashboard.act("change", left["id"], "Tabs")[1] == "created slug-change-2.md"
+
+
+def test_only_a_question_pops_up_at_once(monkeypatch):
+    sent = []
+    monkeypatch.setattr(dashboard, "notify", lambda title, text: sent.append((title, text)))
+    row = lambda name, kind, **act: {"hide": name, "title": name, "act": {"kind": kind, **act}}
+    ask = lambda name: row(name, "answer", questions=["Hide or delete?"])
+    board = lambda asks, later: {"tasks": [], "timeline": {"questions": asks, "later": [{"cause": "", "rows": later}]}}
+    popups = dashboard.Popups(board([ask("old")], [row("x", "retry")]))
+    popups.look(board([ask("old")], [row("x", "retry")]), 0)
+    assert sent == []                                                # what waited at the start is not news
+    popups.look(board([ask("old"), ask("A")], []), 10)
+    assert sent == [("A question for you", "A: Hide or delete?")]
+    popups.look(board([ask("A"), ask("B"), ask("C")], [row("y", "retry")]), 20)
+    assert sent[1:] == [("2 questions for you", "B, C"), ("Stopped, no hurry", "y. Look when you have time.")]
+    popups.look(board([], [row("y", "retry"), row("z", "answer", questions=[]), row("plan", "plan")]), 30)
+    popups.look(board([], [row("z", "answer", questions=[]), row("w", "retry")]), 1000)
+    assert len(sent) == 3
+    popups.look(board([], [row("z", "answer", questions=[]), row("w", "retry")]), 2000)
+    assert sent[3:] == [("Stopped, no hurry", "z, w. Look when you have time.")]
+
+
+@pytest.fixture
+def finished(tmp_path, monkeypatch):
+    """The dashboard with one finished change in the repository `shop`, and its task file."""
+    for who in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{who}_NAME", "T"), monkeypatch.setenv(f"GIT_{who}_EMAIL", "t@example.com")
+    repo, tree, run = tmp_path / "shop", tmp_path / "tree", lambda at, *a: dashboard.subprocess.run(["git", "-C", str(at), *a], check=True, capture_output=True)
+    (repo / "tasks").mkdir(parents=True), (tmp_path / "logs").mkdir()
+    (repo / "a.py").write_text("a = 1\n"), run(repo, "init", "-b", "main"), run(repo, "add", "a.py"), run(repo, "commit", "-m", "Start")
+    task = repo / "tasks" / "names.md"
+    task.write_text("---\ntitle: Names\nallowed: a.py\nchecks: python -V\nstatus: done\n---\nDo it\n")
+    run(repo, "worktree", "add", str(tree), "-b", "factory/names")
+    run(repo, "config", "branch.factory/names.agentopsTask", str(task))
+    (tree / "a.py").write_text("a = 2\n"), run(tree, "commit", "-am", "Names")
+    dashboard.open_pr.mark_ready(str(tree), {"title": "Names", "body": "Do it", "work_item": ""}, "VERDICT: PASS")
+    monkeypatch.setattr(dashboard, "HERE", str(tmp_path))
+    monkeypatch.setattr(dashboard.changes, "_SEEN", {})
+    monkeypatch.setattr(dashboard, "look_watcher", lambda: True)
+    monkeypatch.setattr(dashboard.config, "load", lambda *a, **k: {"repos": {"shop": {"path": str(repo), "tasks": str(repo / "tasks")}}})
+    return repo
+
+
+def test_a_finished_change_can_be_read_and_merged_from_the_page(finished):
+    ok, items = dashboard.act("changes", "")
+    assert ok and [(i["title"], i["into"], i["aside"]) for i in items] == [("Names", "main", False)]
+    assert "worktree" not in items[0] and dashboard.act("read_change", "../x")[0] is False
+    ok, got = dashboard.act("read_change", items[0]["id"])
+    assert ok and got["files"][0]["path"] == "a.py" and "+a = 2" in got["files"][0]["patch"]
+    assert not dashboard.act("merge_change", items[0]["id"], value="develop")[0]                # not the branch the page showed
+    assert dashboard.act("merge_change", items[0]["id"], value="main") == (True, "merged into main; nothing was pushed")
+    assert (finished / "a.py").read_text() == "a = 2\n" and dashboard.act("changes", "") == (True, [])
+
+
+def test_asking_for_something_else_writes_a_follow_up_task(finished):
+    item = dashboard.act("changes", "")[1][0]["id"]
+    assert not dashboard.act("ask_change", item, "  ")[0]
+    ok, message = dashboard.act("ask_change", item, "Use 3 instead")
+    assert ok and message == "created names-change.md"
+    task = dashboard.load_task(str(finished / "tasks" / "names-change.md"))
+    assert (task["status"], task["after"], task["allowed"], task["checks"]) == ("todo", ["names"], ["a.py"], ["python -V"])
+    assert "Use 3 instead" in task["body"] and "Do it" in task["body"]
+
+
+def test_a_change_that_clashes_can_be_made_to_fit(finished):
+    item = dashboard.act("changes", "")[1][0]["id"]
+    assert dashboard.act("fit_change", item) == (False, "it fits already: merge it")
+    (finished / "a.py").write_text("a = 7\n")
+    subprocess.run(["git", "-C", str(finished), "commit", "-qam", "Mine"], check=True)
+    assert dashboard.act("read_change", item)[1]["clashes"] == ["a.py"]
+    assert dashboard.act("fit_change", item) == (True, "created names-fit.md")
+    task = dashboard.load_task(str(finished / "tasks" / "names-fit.md"))
+    assert (task["type"], task["base"], task["after"], task["allowed"], task["status"]) == ("join", "main", ["names"], ["a.py"], "todo")
+    assert dashboard.act("fit_change", item)[0] is False                             # one is on its way already
+
+
+def test_a_change_can_be_put_aside_and_taken_back(finished):
+    item = dashboard.act("changes", "")[1][0]["id"]
+    assert dashboard.act("aside", item)[0] and dashboard.act("changes", "")[1][0]["aside"] is True
+    assert dashboard.act("aside", item)[0] and dashboard.act("changes", "")[1][0]["aside"] is False
+
+
+def test_opening_the_folder_of_a_change(finished, monkeypatch):
+    opened = []
+    monkeypatch.setattr(dashboard.changes, "show_folder", opened.append)
+    item = dashboard.act("changes", "")[1][0]["id"]
+    assert dashboard.act("open_folder", item)[0] and opened[0].endswith("tree")
+    assert not dashboard.act("open_folder", "C:/Windows")[0] and len(opened) == 1

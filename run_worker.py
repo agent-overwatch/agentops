@@ -11,6 +11,7 @@ What it does:
   4. logs every event to logs/<task>-<time>.jsonl and prints tokens, cost and duration
   5. runs gate.py (scope, secrets, the task's checks) and prints the result
   6. writes logs/<task>-<time>.result.md: status, worker summary, gate, checks, cost; the readable record of the run
+Programs the worker or a check left running are stopped at the end and named in the result (leftovers.py).
 The worker never commits or pushes; loop.py reviews the diff and decides.
 """
 import argparse
@@ -28,6 +29,7 @@ import config
 import extras
 import gate
 import harness
+import leftovers
 import usage
 from taskfile import load_task, new_log, session_id
 
@@ -41,6 +43,7 @@ Rules:
 - Only change files the task allows. Never touch git (no commit, push, checkout, reset) - the reviewer does that.
 - Never read, print or write secrets, .env files or anything outside this folder. No network access.
 - Write the tests the task asks for, run the task's check commands yourself, and keep fixing until they pass.
+- Stop every program you start: no servers, watchers or windows left running. Tests must not start real ones either.
 - Prefer small, readable code that matches the existing style. Do not delete or weaken existing tests.
 - When finished, reply with: a short summary, the files you changed, and the output of the final check run.
 """
@@ -287,7 +290,10 @@ def main():
         say(f"   {'ok  ' if c['ok'] else 'FAIL'} {c['cmd']}")
         if not c["ok"]:
             say("        " + "\n        ".join(c["tail"][-15:]))
-    result_path = write_result(log_path, a, task, final, report, runs, total, time.time() - started)
+    left = leftovers.sweep()
+    for command in left:
+        say(f"   ! left running, stopped: {command}")
+    result_path = write_result(log_path, a, task, final, report, runs, total, time.time() - started, left)
     if a.quiet:
         print(quiet_line(status, report["ok"], total, result_path))
     else:
@@ -295,7 +301,7 @@ def main():
     sys.exit(0 if (final and report["ok"]) else 1)
 
 
-def write_result(log_path, a, task, final, report, runs, total, seconds):
+def write_result(log_path, a, task, final, report, runs, total, seconds, left=()):
     """Writes <log>.result.md next to the event log: a short record the lead agent can read after the run."""
     ok = bool(final) and report["ok"]
     status = "PASS" if ok else ("FAIL: worker did not finish" if not final else "FAIL: gate")
@@ -313,6 +319,7 @@ def write_result(log_path, a, task, final, report, runs, total, seconds):
         lines.append(f"- {'ok' if c['ok'] else 'FAIL'}: `{c['cmd']}`")
         if not c["ok"]:
             lines += ["", "```"] + c["tail"][-15:] + ["```", ""]
+    lines += leftovers.section(left)
     lines += ["", "## Worker summary", "", (final["text"].strip()[:3000] if final and final["text"] else "(none)")]
     lines += ["", "## Next", "", "Review the diff in the worktree." if ok else
               "Read the failures above, then write review notes and run a revision round with --notes."]
@@ -323,4 +330,5 @@ def write_result(log_path, a, task, final, report, runs, total, seconds):
 
 
 if __name__ == "__main__":
+    leftovers.contain()
     main()

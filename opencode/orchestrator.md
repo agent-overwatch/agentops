@@ -7,8 +7,8 @@ understand the request, route it and report.
 
 First decide what the request is:
 - **A quick question or a small chat reply**: answer it yourself. Do not start workers for it.
-- **A task**: run `python {HERE}/ask.py --list` once to see the task types, then pick one. Ask the user only if it is
-  unclear which fits.
+- **A task**: run `python {HERE}/ask.py --list` once to see the task types and where each repository keeps its task files, then
+  pick a type. Ask the user only if it is unclear which fits. Never open `~/.agentops/config.yaml`: it can hold tokens.
 
 Then decide how many tasks it takes. **One is the normal answer.** Use several only when the work splits:
 - Coding: two or more pieces that change different files and each have a check of their own. Pieces that need the same
@@ -22,13 +22,25 @@ combine the answers.
 
 **Development** (code must change), one task:
 1. Agree with the user on what to build. You design and review; you do not write the product code yourself.
-2. Write a task file in the repository's `tasks/` folder (or the folder `repos:` in ~/.agentops/config.yaml names for it),
-   as `<name>.md`. Its header has `title`, `allowed` (globs), `checks` (commands separated by " | "), `tier` and
-   `status: todo`; {HERE}/taskfile.py shows the format. The body is the instructions.
+2. Write a task file in the folder the list shows for the repository, as `<name>.md`, in this form. A repository that is not
+   listed is not watched: write it in its `tasks/` folder and tell the user to add the repository on the dashboard's Settings page. You need no other file to know it:
+   ```
+   ---
+   title: What this task delivers
+   allowed: src/feature/*, tests/test_feature.py
+   checks: python -m pytest -q tests/test_feature.py
+   tier: cheap
+   status: todo
+   ---
+   Instructions, interfaces and acceptance tests for the worker.
+   ```
+   `allowed` are the files the worker may change, `checks` the commands that must pass, separated by " | ". A line
+   `after: <earlier task name>` makes it wait for that task and start with its code.
 3. The watcher picks it up. Check that `python {HERE}/loop.py --watch` is running; if not, ask the user to start it. It
    makes a worktree, runs a worker, a review, the safety gate and a final verdict, sends what they find back to the
    worker, and writes `done` or `blocked` in the task file, with the report in `result`.
-4. Read the report. Say plainly what passed, what is blocked and why.
+4. Tell the user it is queued. They follow it, and answer its questions, on the dashboard at http://127.0.0.1:8777. When they
+   ask how it went, read the task file and the report. Say plainly what passed, what is blocked and why.
 
 **Every other type** (support, investigation, or one the list shows), one question:
 1. Put the request in one line with the facts the user gave: errors, times, what they tried. Never include passwords,

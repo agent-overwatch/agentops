@@ -76,14 +76,16 @@ flowchart TD
     V -- PASS --> RD(["READY<br/>branch marked ready"])
     C -- "still failed" --> B(["BLOCKED<br/>report in logs/loop-*.md"])
     L -- "rounds used up" --> B
-    V -- "a QUESTION for you" --> B
+    V -- "a QUESTION for you" --> NY
     B --> U["A stronger model diagnoses<br/>(started by the watcher, at most 2 times)"]
     U -- "retry with notes" --> C
     U -- give up --> NY(["NEEDS YOU<br/>your answer on the dashboard continues it"])
     RD --> PR{"pull_requests setting"}
-    PR -- ask --> P1["You run open_pr.py"]
+    PR -- ask --> P1["You read it on the dashboard's<br/>Changes page"]
+    P1 -- "Merge, for a project<br/>without pull requests too" --> M2["Merged on this computer,<br/>nothing pushed"]
+    P1 -- "Open pull request" --> P2
     PR -- auto --> P2["Branch pushed, PR opened"]
-    P1 --> M["You review and merge<br/>(AgentOps never merges to your base branch)"]
+    M["You review and merge<br/>(AgentOps never merges by itself)"]
     P2 --> M
 ```
 

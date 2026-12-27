@@ -29,6 +29,7 @@ dashboard's answer box) makes the watcher go on in the task's existing worktree 
 """
 import datetime as dt
 import os
+import re
 import tempfile
 import time
 
@@ -75,9 +76,12 @@ def _one_line(value):
 
 def set_status(path, status, **fields):
     """Rewrite only the header: status and the given fields; a field given as None is removed.
+    `restarted`, the mark of an automatic retry, lasts only while the task is waiting or running.
     The body and every other header line stay byte for byte. The file is replaced atomically."""
     with open(path, encoding="utf-8", newline="") as f:
         text = f.read()
+    if status not in ("todo", "running"):
+        fields.setdefault("restarted", None)
     values = {k: None if v is None else _one_line(v) for k, v in {"status": status, **fields}.items()}
     lines = text.splitlines(keepends=True)
     end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None) \
@@ -109,6 +113,13 @@ def set_status(path, status, **fields):
         except OSError:
             pass
         raise
+
+
+def report_fields(text):
+    """status, worktree, repo and task of a loop.py report. Its message can quote a worker's result, which has a status
+    line of its own: the first status and, above the findings, the last of the others are the report's."""
+    found = re.findall(r"^- (status|worktree|repo|task): `?\**(.*?)\**`?$", text.split("\n## Review findings\n")[0], re.M)
+    return dict(found, **dict(found[:1]))
 
 
 def new_log(folder, name):

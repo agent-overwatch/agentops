@@ -8,6 +8,8 @@ Records go to logs/usage.jsonl, one JSON line each. Prices are USD per 1M tokens
 hand) and models.json (OpenRouter `prices`, [input, output]); nothing fetches them, so a price change is a file edit.
 """
 import argparse
+import contextlib
+import contextvars
 import datetime as dt
 import functools
 import json
@@ -24,6 +26,7 @@ PRICES = os.path.join(HERE, "prices.json")
 MODELS = os.path.join(HERE, "models.json")
 TASK = "AGENTOPS_TASK"     # the task file (or PLAN.md) every call in this process and the ones it starts is made for
 PREFIXES = ("openrouter/", "github-copilot/", "anthropic/")
+_FOR = contextvars.ContextVar("counted_for", default=(None, None))     # (task, session), see counting()
 _TABLES = {}     # (price path, models path, mtimes) -> {name: {input, output, cache_read, cache_write}}
 
 
@@ -99,6 +102,16 @@ def cache_writes(tokens):
     return {"cache_write": max((tokens.get("cache_creation_input_tokens") or 0) - hour, 0), "cache_write_1h": hour}
 
 
+@contextlib.contextmanager
+def counting(task, session=None):
+    """Files the calls made inside it under this task: for the watcher, which works on many in one process."""
+    before = _FOR.set((task, session or None))
+    try:
+        yield
+    finally:
+        _FOR.reset(before)
+
+
 def record(role, model, harness, input=0, output=0, cache_read=0, cache_write=0, cache_write_1h=0,
            reported_cost=None, session=None, task=None, run=None):
     """Appends one line to logs/usage.jsonl. Never raises: a write error goes to stderr and the call goes on."""
@@ -108,8 +121,8 @@ def record(role, model, harness, input=0, output=0, cache_read=0, cache_write=0,
                 "cache_read": int(cache_read or 0), "cache_write": int(cache_write or 0),
                 "cache_write_1h": int(cache_write_1h or 0),
                 "reported_cost": None if reported_cost is None else float(reported_cost),
-                "session": session if session is not None else taskfile.session_id(),
-                "task": os.environ.get(TASK) or task, "run": run}
+                "session": session if session is not None else _FOR.get()[1] or taskfile.session_id(),
+                "task": _FOR.get()[0] or os.environ.get(TASK) or task, "run": run}
         os.makedirs(os.path.dirname(PATH), exist_ok=True)
         with open(PATH, "a", encoding="utf-8") as f:
             f.write(json.dumps(line) + "\n")

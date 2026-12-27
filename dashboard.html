@@ -6,26 +6,31 @@
 <style>
 /* No web fonts: the page works offline and asks nobody for anything. Bahnschrift comes with Windows. */
 body{margin:0;min-height:100vh;display:flex;flex-direction:column;background:#fff;color:#14213D;
-font:18px/1.4 Bahnschrift,Roboto,system-ui,sans-serif;--edge:clamp(18px,3.2vw,44px)}
+font:18px/1.4 Bahnschrift,Roboto,system-ui,sans-serif;font-variant-numeric:tabular-nums;--edge:clamp(18px,3.2vw,44px);--band:#4F5AE8}
 a{color:#24508F}a:hover{color:#14213D}
 button,input,select,textarea{font:inherit;color:inherit}
 :focus-visible{outline:3px solid #6B76F0;outline-offset:2px}
-header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 24px;padding:14px var(--edge)}
-header strong{font-size:20px;margin-right:6px}
+/* the band: the line that marks "now" on the timeline runs up into it */
+header,h1{background:var(--band);color:#fff}header :focus-visible{outline-color:#fff}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px clamp(10px,1.6vw,24px);padding:14px var(--edge)}
+header strong{display:flex;align-items:center;gap:10px;font-size:20px;margin-right:6px}
+header strong:before{content:"";width:26px;height:18px;background:repeating-linear-gradient(90deg,#fff 0 4px,transparent 4px 7px)}
 nav{display:flex;flex-wrap:wrap;margin-left:-9px}
-nav a{padding:10px 9px;font-size:17px;color:#4A5670;text-decoration:none}
-nav a[aria-current]{color:#14213D;font-weight:600;text-decoration:underline;text-underline-offset:6px}
-#spent{margin-left:auto;color:#4A5670}#spent.near{color:#8A4B00;font-weight:600}#spent.over{color:#B3261E;font-weight:600}
-.new{min-height:44px;box-sizing:border-box;padding:9px 18px;border:1px solid #14213D;border-radius:6px;color:#14213D;
+nav a{padding:10px 8px;font-size:17px;color:#F0F1FF;text-decoration:none}nav a:hover{color:#fff;text-decoration:underline;text-underline-offset:6px}
+nav a[aria-current]{color:#fff;font-weight:600;text-decoration:underline;text-underline-offset:6px}
+#watcher{margin-left:auto}#watcher.off,#spent.near,#spent.over{padding:3px 10px;border-radius:4px;background:#fff;font-weight:600}
+#watcher.off,#spent.over{color:#B3261E}#spent.near{color:#8A4B00}
+.new{min-height:44px;box-sizing:border-box;padding:9px 18px;border-radius:6px;background:#fff;color:#14213D;
 font-weight:600;text-decoration:none}
-h1{margin:0;padding:14px var(--edge) 24px;font-size:34px;line-height:1.15;font-weight:600;letter-spacing:-.01em;text-wrap:balance}
-#settings{margin:0 var(--edge) 18px;padding:12px 16px;background:#FDECEA;color:#8C1D18;white-space:pre-wrap}
+h1{margin:-1px 0 0;padding:18px var(--edge) 28px;font-size:clamp(34px,4.2vw,54px);line-height:1.06;overflow-wrap:anywhere;font-weight:600;letter-spacing:-.01em;text-wrap:balance}
+h1.long{font-size:30px;line-height:1.2}
+#settings{padding:12px var(--edge);background:#FDECEA;color:#8C1D18;white-space:pre-wrap}
 #board{flex:1;display:flex;flex-direction:column}
 
 /* the timeline */
 .chart{--pad:var(--edge);--name:345px;position:relative;background:#141414;color:#fff;padding:0 var(--pad) 26px;flex:1}
 .chart :focus-visible{outline-color:#A9B0FF;outline-offset:-3px}
-.grid{position:absolute;top:44px;bottom:0;left:calc(var(--pad) + var(--name));right:var(--pad);border-right:4px solid #5661F6}
+.grid{position:absolute;top:44px;bottom:0;left:calc(var(--pad) + var(--name));right:var(--pad);border-right:4px solid var(--band)}
 .grid i{position:absolute;top:0;bottom:0;width:1px;background:#2C2C36}
 .axis{position:relative;height:44px;margin-left:var(--name);color:#C3C8D4;font-size:16px}
 .axis span,.axis strong{position:absolute;top:12px;transform:translateX(-50%);white-space:nowrap}
@@ -46,14 +51,22 @@ border-width:0 2px 2px 0;transform:rotate(-45deg)}
 .t{position:relative;display:block;height:20px}
 .s{position:absolute;top:1px;height:18px;min-width:3px}
 .s.done{background:#419A56}
-.s.wait{background:repeating-linear-gradient(90deg,#FFA23E 0 4px,transparent 4px 8px)}
-.s.run{background:repeating-linear-gradient(90deg,#A898FF 0 4px,transparent 4px 8px);animation:go 1s linear var(--sync,0s) infinite}
-@keyframes go{to{background-position:8px 0}}
-.d{position:absolute;top:0;width:20px;height:20px;box-sizing:border-box;margin-left:-10px;border-radius:50%;border:2px solid #141414}
-.d.start{background:#fff}.d.ok{background:#75F094}.d.bad{background:#FF6F52}.d.you{background:#FFA23E}
+/* time that passes, each in the looks Settings offers */
+.s.soft{background:#54391D;border-radius:0 4px 4px 0}
+.s.line{top:8px;height:4px;background:#D9954E}
+.s.fade{background:linear-gradient(90deg,#33261A min(150px,40%),#C07F3C);border-radius:0 4px 4px 0}
+.s.outline{box-sizing:border-box;border:2px solid #A8713A;background:#1E1914;border-radius:4px}
+.s.wait.stripes{background:repeating-linear-gradient(90deg,#FFA23E 0 4px,transparent 4px 8px)}
+.s.glow{background:linear-gradient(90deg,#6F62C9 40%,#A79BF5 50%,#6F62C9 60%) 0 0/240px 100%;border-radius:0 4px 4px 0;animation:glow 5s linear var(--glow,0s) infinite}
+.s.run.stripes{background:repeating-linear-gradient(90deg,#A898FF 0 4px,transparent 4px 8px);animation:go 1s linear var(--sync,0s) infinite}
+@keyframes go{to{background-position:8px 0}}@keyframes glow{to{background-position:240px 0}}
+.d{position:absolute;z-index:2;top:0;width:20px;height:20px;box-sizing:border-box;margin-left:-10px;border-radius:50%;border:2px solid #141414}
+.d.start{background:#fff}.d.ok{background:#75F094}.d.bad{background:#FF6F52}.d.you{background:#F0AD68}
 .d.next{border-color:#C3C8D4;background:#141414}
-.chip{position:absolute;top:0;height:20px;margin:0 8px;padding:0 8px 0 10px;background:#141414;white-space:nowrap;
+.chip{position:absolute;z-index:1;top:0;height:20px;padding:0 12px 0 16px;background:#141414;white-space:nowrap;
 font-weight:600;font-size:16px;line-height:20px;font-stretch:85%}
+.chip.edge{padding-left:0}
+.chip.on{top:3px;height:14px;line-height:14px;color:#FFE3C2;background:#54391D}.chip.on.edge{padding-left:8px}.chip.on.fade{background:#33261A}.chip.on.outline{background:#1E1914}
 .n em{display:none;font-style:normal}
 .lane>summary .n{padding-left:50px}.lane>summary .n:before{left:29px}
 .fork{position:absolute;width:2px;margin-left:-1px;background:#fff}
@@ -77,20 +90,143 @@ cursor:pointer;text-align:left}
 .steps{--name:172px;background:#141414;padding:8px 24px 8px 0;min-width:0}.steps .r{height:50px}
 .more{position:relative;padding-left:50px}
 .after{position:relative;display:inline-block;margin-top:14px;padding:10px 0 10px 24px;color:#C3C8D4}.after:hover{color:#fff}
+.steps b a{color:#fff;text-underline-offset:4px}
+.b.quiet{border-color:transparent;padding-left:0;padding-right:0;font-weight:400;text-decoration:underline;text-underline-offset:4px}
+.aside{position:relative;margin:14px 0 0 24px;color:#C3C8D4}.aside .b{min-height:0;padding:4px 0 4px 8px;color:#fff}
+/* one question at a time, then what can wait */
+.now{flex:1;background:#141414;color:#fff}.now>.chart{flex:none}.now>.sec{padding:22px var(--edge) 10px}
+.now>.panel{margin:0}.of{display:flex;justify-content:space-between;gap:18px;width:100%;color:#DCE1EC}.of span:last-child{flex:none}
+.now .steps{width:100%}
+.spare{position:relative;padding:0 var(--edge) 34px}.spare :focus-visible{outline-color:#A9B0FF}
+.spare>details{border-top:1px solid #33333C}.spare>details>summary{cursor:pointer;padding:16px 0;font-size:20px;font-weight:600}
+.spare ul{margin:0 0 20px;padding:0;list-style:none}.spare li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 24px;align-items:start;padding:10px 0 10px 24px}
+.spare li>details{grid-column:1/-1}.spare li:has(>.b)>details{grid-column:1}.spare li:has(>details[open])>.b{display:none}.spare li:has(>details[open])>details{grid-column:1/-1}
+.spare li summary{cursor:pointer;list-style:none;overflow-wrap:anywhere;max-width:80ch}.spare li summary::-webkit-details-marker{display:none}.spare li summary:hover{text-decoration:underline;text-underline-offset:4px}
+.spare details[open]>summary>u{display:none}.spare u{font-size:16px;text-underline-offset:4px}.spare li small{display:block;font-size:16px;color:#C3C8D4}.spare li>.b{min-height:40px;padding:4px 14px}
+.spare li .say{margin:12px 0 10px;padding:20px 22px;background:#33425F;border-radius:6px}.spare li ul{margin:8px 0 0}.spare textarea{display:block;width:100%;min-height:84px;box-sizing:border-box;margin-top:6px;padding:10px 12px;background:#141414;border:1px solid #C3C8D4;border-radius:6px;color:#fff}
+.spare .say a{color:#fff}.spare>details>.b{margin:0 0 18px 24px}
 .empty{position:relative;padding:44px 0 20px;max-width:60ch}.empty p{margin:0 0 12px}
 
+/* the black board that opens a page, as the timeline does on the first one */
+.strip{background:#141414;color:#fff;padding:22px var(--edge) 28px}.strip :focus-visible,.panel :focus-visible{outline-color:#A9B0FF}
+.strip a{color:#fff}.strip .small,.panel .small,.panel .dim{color:#C9D0DE}.strip>p{margin:0 0 12px}
+.tabs{display:flex;flex-wrap:wrap;gap:4px 26px;margin-bottom:22px}
+.tabs button{padding:8px 0;border:0;border-bottom:3px solid transparent;background:none;color:#C3C8D4;cursor:pointer}
+.tabs button:hover{color:#fff}.tabs button[aria-pressed=true]{border-color:#fff;color:#fff;font-weight:600}
+.tabs small{font-size:16px;color:#C3C8D4}
+.panel{--pad:var(--edge);color:#fff}.strip,.reader,.panel{color-scheme:dark}.hunt input{color-scheme:light}
+
+/* settings: the agents in the order they work */
+.crew{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+.st{position:relative;display:flex;flex-direction:column;gap:2px;padding:36px 22px 20px 0;border:0;background:none;color:#fff;text-align:left;cursor:pointer;min-width:0}
+.st:before{content:"";position:absolute;top:9px;left:0;right:0;height:2px;background:#fff}
+.st.last:before,.st.apart:before{display:none}
+.st i{position:absolute;top:0;left:0;width:20px;height:20px;box-sizing:border-box;border-radius:50%;border:3px solid #141414;background:#fff;box-shadow:0 0 0 2px #fff}
+.st.off i{background:#141414}
+.st b{font-size:20px;font-weight:600}.st span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#DCE1EC}
+.st small{font-size:16px;color:#FFB25E}
+.st:hover b{text-decoration:underline;text-underline-offset:5px}
+.st[aria-pressed=true] i{background:#FFA23E;box-shadow:0 0 0 2px #FFA23E}
+.st[aria-pressed=true] b{color:#FFB25E}
+.panel details>summary{cursor:pointer;padding:14px 0;border-top:1px solid #56647F}
+.strip.crewed{padding-bottom:0}
+.crew+.crew{margin-top:4px;border-top:1px solid #33333C;padding-top:18px}
+.panel.crewp{margin:0;padding-top:28px}
+.panel h2{margin:0 0 4px;font-size:27px;line-height:1.18;font-weight:600}.panel h3{margin:0 0 6px;font-size:18px;font-weight:600}
+.panel p{margin:0;max-width:60ch}
+.blk{padding:16px 0;border-top:1px solid #56647F}.blk:first-of-type{margin-top:16px}
+.crewp>div:last-child>.blk:first-child{margin-top:0;padding-top:0;border:0}
+.blk .headrow button{margin:0}
+.models{margin:0;padding-left:22px}.models li{overflow-wrap:anywhere}.models small{font-size:16px;color:#C9D0DE}
+.chipx{display:inline-flex;align-items:center;gap:8px;margin:0 8px 8px 0;padding:4px 4px 4px 12px;border-radius:4px;background:#141414}
+.chipx button{min-width:30px;min-height:30px;border:0;border-radius:4px;background:none;color:#fff;cursor:pointer}.chipx button:hover{background:#33425F}
+.panel button.pill,.reader button.pill{min-height:38px;margin:4px 8px 4px 0;padding:4px 12px;border:1px solid #C3C8D4;border-radius:6px;background:none;color:#fff;cursor:pointer;text-align:left}
+.panel button.pill:hover,.reader button.pill:hover{background:rgba(255,255,255,.12)}
+.panel button.pill.main{background:#fff;color:#14213D;font-weight:600}
+button.plain{min-height:0;margin:0;padding:2px 0;border:0;background:none;color:inherit;font-size:16px;text-decoration:underline;text-underline-offset:3px;text-align:left;cursor:pointer}
+.edit textarea{min-height:104px}
+.rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr));gap:0 64px}
+.rule{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center;justify-content:space-between;padding:16px 0;border-top:1px solid #D5DAE4}
+.rule>:first-child{flex:1 1 180px;min-width:0}#tools{margin-top:44px}#tools h3{margin:28px 0 8px}
+.page .rule input{width:120px;min-height:44px;font-size:20px;font-weight:600;text-align:right}.page .rule input[type=text]{width:210px;font-size:18px}
+.page button.sw{position:relative;width:62px;min-height:34px;margin:0;padding:0;border:2px solid #14213D;border-radius:17px;background:#fff}
+.sw:before{content:"";position:absolute;top:4px;left:4px;width:22px;height:22px;border-radius:50%;background:#14213D;transition:left .15s}
+.page button.sw[aria-checked=true]{background:var(--band);border-color:var(--band)}.sw[aria-checked=true]:before{left:32px;background:#fff}
+.panel button.sw{position:relative;width:62px;min-height:34px;padding:0;border:2px solid #fff;border-radius:17px;background:none;cursor:pointer;flex:none}
+.panel .sw:before{background:#fff}.panel button.sw[aria-checked=true]{background:#fff}.panel .sw[aria-checked=true]:before{background:#33425F}
+.seg{display:inline-flex;border:2px solid #14213D;border-radius:8px;overflow:hidden}.page .seg button{min-height:38px;margin:0;border:0;border-radius:0}
+.looks{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}.look{grid-column:1/-1}
+.page .looks button{width:176px;margin:0;padding:0;border:2px solid #B4BCCB;border-radius:8px;overflow:hidden;text-align:left;background:#fff;color:#14213D}
+.page .looks button[aria-pressed=true]{border-color:var(--band);background:#fff;color:#14213D;box-shadow:0 0 0 2px var(--band)}
+.looks .t{height:52px;background:#141414;color:#fff}.looks .s{top:17px;left:14px;right:0}.looks .s.line{top:24px}.looks .chip{top:16px;left:14px}.looks .chip.on{top:19px}
+.looks b{display:block;padding:7px 12px;font-weight:600}
+.rowx{display:flex;gap:18px;justify-content:space-between;align-items:center}
+
+/* skills: search on the board, results on paper, what is picked in the panel */
+.hunt{display:flex;gap:14px;align-items:stretch}.hunt label{flex:1;min-width:0}
+.hunt input{width:100%;box-sizing:border-box;height:64px;padding:0 20px;border:0;border-radius:6px;background:#fff;color:#14213D;font-size:24px}
+.hunt .b{padding:8px 26px;font-size:20px}#places{margin:18px 0 0}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);grid-auto-rows:min-content;align-items:start}
+.hit{grid-column:1;display:block;width:100%;padding:16px 28px 16px var(--edge);border:0;border-bottom:1px solid #D5DAE4;background:none;text-align:left;cursor:pointer}
+.hit:hover{background:#F1F3F7}.hit[aria-pressed=true]{background:#33425F;color:#fff}.hit[aria-pressed=true] .small{color:#DCE1EC}
+.hit b{font-size:19px;font-weight:600;overflow-wrap:anywhere}.hit .on{color:#1F6B34;font-weight:600}.hit[aria-pressed=true] .on{color:#8CF0A5}
+.two{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.reader{grid-column:2;grid-row:1/span 99;position:sticky;top:0;max-height:100vh;min-height:60vh;overflow:auto;box-sizing:border-box;padding:26px var(--edge) 30px 32px;background:#33425F;color:#fff}
+.reader h2{margin:0;font-size:27px;line-height:1.18;overflow-wrap:anywhere}.reader p{margin:8px 0;max-width:62ch}
+.reader button.pill[aria-pressed=true]{background:#fff;color:#14213D;font-weight:600}
+.reader .pill[aria-pressed=true]:before{content:"";display:inline-block;width:6px;height:11px;margin-right:9px;border:solid #1F6B34;border-width:0 3px 3px 0;transform:rotate(42deg)}
+.reader .small{color:#DCE1EC}.reader select{min-height:40px;padding:4px 10px;border:1px solid #C3C8D4;border-radius:6px;background:#141414;color:#fff}
+.reader pre{max-height:none;margin-top:20px}
+.msg{padding:28px var(--edge)}.msg p{margin:0;max-width:60ch}
+
+/* finished changes: what waits on the board, the lines on paper */
+.chg{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 24px;align-items:center;padding:16px 0;border-top:1px solid #33333C}
+.chg a{font-size:20px;font-weight:600;text-underline-offset:5px;overflow-wrap:anywhere}.chg .warn{color:#FFB25E}
+.change{padding:26px var(--edge) 30px;background:#33425F;color:#fff;color-scheme:dark}.change :focus-visible{outline-color:#A9B0FF}
+.change p{margin:0 0 14px;max-width:70ch}.change .acts{display:flex;flex-wrap:wrap;gap:10px}.change a{color:#fff}
+.change details{margin-top:18px;border-top:1px solid #56647F}.change summary{cursor:pointer;padding:14px 0}
+.change textarea{display:block;width:100%;max-width:80ch;min-height:84px;box-sizing:border-box;margin:6px 0 12px;padding:10px 12px;background:#141414;border:1px solid #C3C8D4;border-radius:6px;color:#fff}
+.file{border-top:1px solid #D5DAE4}.file>summary{display:flex;gap:8px 18px;align-items:baseline;cursor:pointer;padding:12px 0;overflow-wrap:anywhere}
+.file>summary b{font-weight:600;min-width:0}.file .plus{margin-left:auto;color:#1F6B34;white-space:nowrap}.file .minus{color:#A32A15;white-space:nowrap}
+.diff{margin:0 0 18px;padding:12px 0;overflow-x:auto;border:1px solid #D5DAE4;border-radius:6px;font:15px/1.5 Consolas,ui-monospace,monospace;tab-size:4}
+.diff div{width:max-content;min-width:100%;box-sizing:border-box;padding:0 14px;white-space:pre}
+.diff .add{background:#E3F4E7}.diff .del{background:#FCE8E4}.diff .hunk{margin:8px 0;color:#4A5670;background:#F1F3F7}
+
+/* tasks and spending */
+.plans{display:grid;grid-template-columns:minmax(150px,auto) minmax(0,1fr) auto;gap:18px 28px;align-items:center}
+.beads{display:flex;align-items:center}.beads i{flex:none;width:20px;height:20px;box-sizing:border-box;border-radius:50%;border:2px solid #C3C8D4}
+.beads i+i{margin-left:34px;position:relative}.beads i+i:before{content:"";position:absolute;right:20px;top:7px;width:30px;height:2px;background:#C3C8D4}
+.beads .done{background:#75F094;border-color:#75F094}.beads .blocked{background:#FF6F52;border-color:#FF6F52}.beads .planned{background:#FFA23E;border-color:#FFA23E}.beads .running{background:#A898FF;border-color:#A898FF}
+.tf{display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:0 18px;padding:18px 0;border-top:1px solid #D5DAE4}
+.tf>i{align-self:stretch;min-height:44px;background:#B4BCCB}
+.tf>i{width:8px;border-radius:4px}
+.tf.blocked>i,.tf.planned>i{background:#E9AE6C}.tf.running>i{background:#6F62C9}.tf.done>i{background:#2E8344}
+.tf.todo>i{background:none;border:2px solid #6B7690;box-sizing:border-box}
+.tf b{font-size:20px;font-weight:600}.tf .end{text-align:right}.tf .end button{margin:0 0 6px 8px}
+.bars{display:grid;grid-template-columns:minmax(140px,auto) minmax(0,1fr);gap:10px 20px;align-items:center;margin-top:20px}
+.bars span:nth-child(odd){text-align:right;overflow-wrap:anywhere}.bars small{display:block;font-size:16px;color:#C3C8D4}
+.bar{display:flex;align-items:center;gap:12px}.bar i{height:18px;min-width:3px;border-radius:0 4px 4px 0;background:#8A93FF}.bar:hover i{background:#B3B9FF}
+.sum{display:flex;flex-wrap:wrap;gap:6px 44px;align-items:baseline}.sum b{display:block;font-size:46px;line-height:1.1;font-weight:600}
+.num td:nth-child(n+3),.num th:nth-child(n+3){text-align:right}
+.two-up{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}.two-up>.page{padding-top:32px}
+.two-up .panel{display:block;margin:0;padding:32px var(--edge)}
+.next{margin:18px 0 0;padding:0;list-style:none}.next li{position:relative;padding:0 0 26px 38px}.next small{display:block;font-size:16px;color:#C9D0DE}
+.next li:before{content:"";position:absolute;left:0;top:3px;width:18px;height:18px;border-radius:50%;background:#fff}
+.next li:not(:last-child):after{content:"";position:absolute;left:8px;top:21px;bottom:-3px;width:2px;background:#fff}
+
 /* everything else */
-.page{padding:0 var(--edge) 60px;max-width:1200px}
+.page{padding:32px var(--edge) 60px;max-width:1200px}
 .page h2{font-size:22px;line-height:1.3;margin:32px 0 8px;font-weight:600}.page h2:first-child{margin-top:0}
 .page h3{font-size:18px;margin:18px 0 4px}
 .dim{color:#4A5670}.small{font-size:16px;color:#4A5670;overflow-wrap:anywhere}
 .item{padding:14px 0;border-top:1px solid #D5DAE4}.item b{font-weight:600}
-.item.urgent{border-left:6px solid #E07A00;padding-left:14px}
+.item.urgent{padding-left:26px;background:linear-gradient(#E9AE6C,#E9AE6C) 0 14px/8px calc(100% - 28px) no-repeat}
 .doing{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .page button{min-height:40px;margin:6px 8px 0 0;padding:4px 14px;border:1px solid #14213D;border-radius:6px;background:#fff;cursor:pointer}
 .page button.main{background:#14213D;color:#fff;font-weight:600;min-height:46px}
-.page button[aria-pressed=true]{background:#14213D;color:#fff}
+.page button[aria-pressed=true]{background:#14213D;color:#fff}.page button:hover{border-color:var(--band)}
 .page button.tag,.page .tag{display:inline-block;min-height:0;margin:4px 8px 0 0;padding:3px 9px;font-size:16px;border:1px solid #B4BCCB;border-radius:4px}
+.page button.plain{min-height:0;margin:0;padding:2px 0;border:0;border-radius:0;background:none}
 .kind.on{background:#14213D;color:#fff}
 .ask{white-space:pre-wrap;overflow-wrap:anywhere}
 .note{padding:14px 18px;background:#FFF1DE}
@@ -98,18 +234,37 @@ cursor:pointer;text-align:left}
 .scroll{overflow-x:auto}
 table{border-collapse:collapse;font-size:16px}td,th{padding:7px 22px 7px 0;text-align:left;vertical-align:top;border-top:1px solid #D5DAE4}
 th{border:0;font-weight:600}
+/* the steps of a task, each a link to that agent's log */
+.track{display:flex;flex-wrap:wrap;align-items:center;gap:2px 0;margin:4px 0}
+.step{display:inline-flex;align-items:center;gap:7px;padding:4px 0;white-space:nowrap}
+.step:before{content:"";width:12px;height:12px;box-sizing:border-box;border-radius:50%;border:2px solid #6B7690}
+.step.done:before{background:#2E8344;border-color:#2E8344}.step.failed:before{background:#C8391F;border-color:#C8391F}
+.step.live:before{border:0;background:repeating-linear-gradient(90deg,#6C5CE0 0 4px,#D9D4FA 4px 8px);animation:go 1s linear var(--sync,0s) infinite}
+.step.here{font-weight:600;color:#14213D;text-decoration:none}
+.rail{width:22px;height:2px;margin:0 9px;background:#B4BCCB}
+.lanes{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(100px,auto) auto;gap:0 26px;align-items:center}
+.lanes>*{border-top:1px solid #D5DAE4;padding:8px 0;align-self:stretch;display:flex;flex-direction:column;justify-content:center}
+.lanes .track{flex-direction:row;justify-content:flex-start;margin:0}
+.headrow{display:flex;gap:6px 18px;align-items:baseline;flex-wrap:wrap}.headrow .push{margin-left:auto;color:#4A5670;font-size:16px}
+.page .headrow button{margin:0;min-height:0}
+pre.tall{max-height:none;height:52vh;min-height:260px}
+#toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);display:flex;gap:16px;align-items:center;max-width:90vw;
+padding:12px 20px;border:1px solid #C3C8D4;border-radius:6px;background:#141414;color:#fff;z-index:5}#toast[hidden]{display:none}
+#toast button{padding:4px;border:0;background:none;font-weight:600;text-decoration:underline;cursor:pointer}
 pre{font:14px/1.45 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0;padding:12px;max-height:340px;
-overflow:auto;background:#F1F3F7}
+overflow:auto;border-radius:6px;background:#141414;color:#E8EBF2}
 .form{display:grid;gap:16px;max-width:680px}.form label{display:grid;gap:4px;font-weight:600}
 .form small{font-weight:400;font-size:16px;color:#4A5670}
 .page input,.page select,.page textarea{box-sizing:border-box;width:100%;min-height:46px;padding:8px 12px;background:#fff;
 border:1px solid #6B7690;border-radius:6px;font-weight:400}
 .page textarea{min-height:130px}
+.page details>summary{cursor:pointer;padding:12px 0}
+.find{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:flex-end;margin:16px 0}.find label{flex:1 1 240px;font-weight:600}.page .find button{margin:0;min-height:46px}
 
 @media (max-width:860px){
 h1{font-size:28px;padding-bottom:18px}
 header{gap:2px 16px}.new{margin-left:auto}
-nav{order:3;width:100%}#spent{order:4;margin:0;font-size:16px}nav a{padding:11px 9px}
+nav{order:3;width:100%}#watcher,#spent{order:4;margin:0;font-size:16px}nav a{padding:11px 9px}
 .chart{--name:0px}
 .axis+.sec{margin-top:0;padding-top:14px;width:auto}
 .g>summary,.r,.steps .r{height:auto;grid-template-columns:minmax(0,1fr);padding:9px 0 12px;row-gap:6px}
@@ -119,21 +274,33 @@ nav{order:3;width:100%}#spent{order:4;margin:0;font-size:16px}nav a{padding:11px
 .n b{white-space:normal}.n small{padding-right:96px}
 .n em{display:block;position:absolute;right:8px;bottom:0;font-size:16px;font-weight:600}
 .panel{grid-template-columns:minmax(0,1fr);padding-top:20px}
+.spare li:has(>.b)>details{grid-column:1/-1}.spare li{padding-left:0}.spare>details>.b{margin-left:0}.spare li>.b{justify-self:start}
 .steps{--name:0px;padding:6px 14px}.steps .n{padding-left:0}
 .acts,.acts .b{width:100%}.more{padding-left:42px}
 .d.next{margin-left:-20px}
+.lanes{grid-template-columns:minmax(0,1fr) auto}.lanes>*{border:0;padding:2px 0}.lanes .name{grid-column:1/-1;border-top:1px solid #D5DAE4;padding-top:10px}
+.lanes .track{grid-column:1/-1}
+h1{padding:12px var(--edge) 20px}.new{min-height:40px;padding:7px 16px}
+.crew{grid-auto-flow:row;grid-auto-columns:auto}.st{padding:0 0 22px 40px}.st:before{left:9px;right:auto;top:14px;bottom:-6px;width:2px;height:auto}
+.st i{top:4px}.crew+.crew{padding-top:20px}
+.split{grid-template-columns:minmax(0,1fr)}.hit{padding:16px var(--edge)}.reader{grid-column:1;grid-row:auto;position:static;max-height:none;min-height:0;padding:20px var(--edge) 24px}.reader pre{max-height:50vh}
+.hunt{flex-wrap:wrap}.hunt label{flex-basis:100%}.hunt input{height:54px;font-size:20px}.hunt .b{width:auto}
+.plans{grid-template-columns:minmax(0,1fr);gap:8px}.plans>:nth-child(3n){margin-bottom:16px}.beads{flex-wrap:wrap;row-gap:6px;overflow:hidden}.beads i,.beads i+i{margin:0 11px 0 0}.beads i+i:before{width:7px}
+.reader>h2,.reader>h2+p{display:none}.rule:has(.seg){grid-template-columns:minmax(0,1fr)}nav{margin-left:-5px}nav a{padding:10px 5px;font-size:16px}
+.tf{grid-template-columns:14px minmax(0,1fr)}.tf .end{grid-column:2;text-align:left}.tf .end button{margin:8px 8px 0 0}
+.bars{grid-template-columns:minmax(0,1fr);gap:2px}.bars span:nth-child(odd){text-align:left;margin-top:10px}
+.two-up{grid-template-columns:minmax(0,1fr)}
 }
-@media (prefers-reduced-motion:reduce){.s.run{animation:none}}
+@media (prefers-reduced-motion:reduce){.s.run,.step.live:before{animation:none}}
 </style>
 <header><strong>AgentOps</strong>
-<nav aria-label="Main"><a href="#">Now</a><a href="#/tasks">All tasks</a><a href="#/spending">Spending</a><a href="#/settings">Settings</a></nav>
-<span id="spent"></span><a class="new" href="#/new">New task</a></header>
-<h1 id="head">Loading</h1><div id="settings" role="alert" hidden></div><div id="board"></div>
+<nav aria-label="Main"><a href="#">Now</a><a href="#/tasks">All tasks</a><a href="#/changes">Changes</a><a href="#/spending">Spending</a><a href="#/library">Skills</a><a href="#/settings">Settings</a></nav>
+<span id="watcher" role="status"></span><span id="spent"></span><a class="new" href="#/new">New task</a></header>
+<h1 id="head">Loading</h1><div id="settings" role="alert" hidden></div><div id="board"></div><div id="toast" role="status" hidden></div>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const LIVE = ['working','coding','answering','reviewing','checks','handing over'];
-const STAGES = ['Plan', 'Code', 'Review', 'Checks', 'Pull request'];
 const open = new Map(), shown = new Map(), logs = {}, drafts = {};   // drafts: what is being typed survives the redraws
 let filter = null, kindFilter = null, showIdle = false, last = '', period = 'today';
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -150,6 +317,7 @@ const isOpen = (id, start = false) => open.get(id) ?? start;
 const fold = (id, start = false) => `data-id="${esc(id)}" data-start="${start ? 1 : ''}" ${isOpen(id, start) ? 'open' : ''}`;
 const button = (act, id, label, cls = 'b', more = '') =>
   `<button type="button" class="${cls}" data-act="${act}" data-id="${esc(id)}"${more}>${esc(label)}</button>`;
+const toAgent = id => '#a/' + encodeURIComponent(id);
 const link = (url, label) => /^https?:/.test(url) ? `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(label)}</a>` : esc(label);
 
 /* ---- Now: the timeline ---- */
@@ -159,17 +327,20 @@ function range(rows, now) {
   const most = Math.min(86400, Math.max(10800, (now - first(all.filter(r => r.live))) * 1.05));
   return [now - Math.min(most, Math.max(1800, (now - first(all)) * 1.05)), now];
 }
+let bars = {waiting: 'soft', running: 'glow'};              // timeline.* in the settings
 function row(r, [from, to], up = 0) {
   const pos = t => Math.min(100, Math.max(0, (t - from) / (to - from) * 100)), at = t => pos(t).toFixed(2) + '%';
   const end = r.segs.at(-1), going = end && end[2] !== 'done', time = (r.time ?? (going ? span(end[1] - end[0]) : '')).trim();
   const long = !r.time && going ? (end[2] === 'wait' ? 'Waiting ' : 'Running ') + time : time;
   const left = end ? pos(end[0]) : 0;
+  const on = going && end[2] === 'wait' && !['line', 'stripes'].includes(bars.waiting) ? ' on ' + bars.waiting : '';       // the label sits on the bar
   const chip = !going || !time ? '' : left > 91 ? `<span class="chip" style="right:${(100 - left).toFixed(2)}%">${time}</span>` :
-    `<span class="chip" style="left:${left.toFixed(2)}%">${left > 72 ? time : long}</span>`;
-  return `<span class="n"><b title="${esc(r.title)}">${esc(r.title)}</b><small class="${r.tone === 'you' ? 'you-t' : r.tone === 'bad' ? 'bad-t' : ''}"
+    `<span class="chip${on}${left ? '' : ' edge'}" style="left:${left.toFixed(2)}%">${left > 72 ? time : long}</span>`;
+  const name = r.run ? `<a href="${toAgent(r.run)}" title="Open this log">${esc(r.title)}</a>` : esc(r.title);
+  return `<span class="n"><b title="${esc(r.title)}">${name}</b><small class="${r.tone === 'you' ? 'you-t' : r.tone === 'bad' ? 'bad-t' : ''}"
     title="${esc(r.status)}">${esc(r.status)}</small>${time ? `<em>${time}</em>` : ''}</span><span class="t">${
     up && r.segs[0][0] >= from ? `<i class="fork" style="left:${at(r.segs[0][0])};top:${10 - up}px;height:${up}px"></i>` : ''}${
-    r.segs.filter(s => s[1] > from).map(([a, b, kind]) => `<i class="s ${esc(kind)}" style="left:${at(a)};width:${(pos(b) - pos(a)).toFixed(2)}%"></i>`).join('')}${
+    r.segs.filter(s => s[1] > from).map(([a, b, kind]) => `<i class="s ${esc(kind)} ${esc({wait: bars.waiting, run: bars.running}[kind] || '')}" style="left:${at(a)};width:${(pos(b) - pos(a)).toFixed(2)}%"></i>`).join('')}${
     r.dots.filter(d => d[0] >= from).map(([t, kind]) => `<i class="d ${esc(kind)}" style="left:${at(t)}"></i>`).join('')}${
     r.tone === 'next' ? '<i class="d next" style="left:100%"></i>' : ''}${chip}</span>`;
 }
@@ -179,14 +350,18 @@ function steps(list, now) {
   const to = Math.min(now, done + Math.max(60, (done - from) * .6));      // a long wait must not hide the work before it
   return `<div class="steps" role="group" aria-label="Steps so far">` + list.map(s => {
     const b = Math.min(s.to, to), you = s.dot === 'you' && s.to >= now, time = span(s.to - s.from);
-    return `<div class="r">${row({title: s.name, status: s.note || time, tone: you ? 'you' : s.dot === 'bad' ? 'bad' : '', time: s.note ? time : ' ',
+    return `<div class="r">${row({title: s.name, run: s.run, status: s.note || time, tone: you ? 'you' : s.dot === 'bad' ? 'bad' : '', time: s.note ? time : ' ',
       segs: [[s.from, b, s.kind]], dots: [...(s.kind === 'wait' ? [] : [[s.from, 'start']]), ...(s.dot ? [[s.kind === 'wait' ? s.from : b, s.dot]] : [])]},
       [from, to])}</div>`; }).join('') + '</div>';
 }
 function say(r, d) {
   const a = r.act || {}, session = d.tasks.find(t => t.id && t.id === r.session);
   const head = text => `<h2${text.length > 130 ? ' class="long"' : ''}>${esc(text)}</h2>`;
-  const more = session ? `<div class="links"><a href="#${esc(session.id)}">Read the full log</a></div>` : '';
+  const own = session && r.id === 'session-' + session.id;
+  const away = (r.need && r.hide ? button('dismiss', r.hide, 'Dismiss', 'b quiet', ' title="Hide this until something new is asked. Nothing is stopped."') : '') +
+    (own ? button('close', session.id, 'Close session', 'b quiet', ' title="Take it off this page for good. Nothing is stopped."') : '');
+  const more = (session ? `<div class="links"><a href="#${esc(session.id)}">${own ? 'Read the full log' : 'Open the session'}</a></div>` : '') +
+    (away ? `<div class="acts" style="gap:0 22px">${away}</div>` : '');
   if (a.kind === 'answer') {
     const one = a.questions.length === 1, options = one ? a.options : [];
     return (one ? head(a.questions[0]) : a.questions.length ? head(`It has ${a.questions.length} questions`) +
@@ -194,22 +369,22 @@ function say(r, d) {
       (options.length ? `<div class="acts">${options.map((o, i) => button('answer', a.id, o, i ? 'b' : 'b main', ` data-text="${esc(o)}"`)).join('')}</div>` : '') +
       `<label>${options.length ? 'Or write your own answer' : 'Your answer'}<textarea data-draft="${esc(a.id)}">${esc(drafts[a.id])}</textarea></label>
       <div class="acts">${button('answer', a.id, 'Send answer', options.length ? 'b' : 'b main')}</div>
-      <details class="why" ${fold('why-' + a.id, !a.questions.length)}><summary>Why it stopped</summary><div class="ask">${esc(a.message)}</div></details>` + more;
+      ${more}<details class="why" ${fold('why-' + a.id, !a.questions.length)}><summary>Why it stopped</summary><div class="ask">${esc(a.message)}</div></details>`;
   }
   if (a.kind === 'session') {
     const app = session?.harness === 'OpenCode' ? 'OpenCode' : 'Claude';
     return head(r.status === 'Has a question' ? `Answer this in ${app}` : `Check ${app}: it may want your approval`) +
       `<div class="ask">${esc(a.text)}</div>` + (a.links.length ? `<div class="links">${a.links.map(u => link(u, u)).join('')}</div>` : '') + more;
   }
-  if (a.kind === 'pr') return head('Open a pull request?') + `<p>The review and every check passed. This pushes the branch; nothing is merged.</p>
-    <div class="acts">${button('open_pr', a.id, 'Open pull request', 'b main')}</div>` + more;
+  if (a.kind === 'pr') return head('Finished: take a look') + `<p>The review and every check passed. Read what changed, then merge it or ask for something else.</p>
+    <div class="acts"><a class="b main" href="#/changes/${esc(a.change)}">See the change</a></div>` + more;
   if (a.kind === 'plan') return head(a.tasks.length ? `Start this plan of ${plural(a.tasks.length, 'task')}?` : 'Start this task?') +
     (a.tasks.length ? `<ol>${a.tasks.map(t => `<li>${esc(t.title)}${t.note ? `<small>${esc(t.note)}</small>` : ''}</li>`).join('')}</ol>` : '') +
-    `<div class="acts">${button('start', a.id, a.tasks.length ? 'Start the plan' : 'Start', 'b main')}</div>`;
+    `<div class="acts">${button('start', a.id, a.tasks.length ? 'Start the plan' : 'Start', 'b main')}</div>` + more;
   if (a.kind === 'retry') return head('It stopped before it was finished') + `<p>${esc(a.reason || 'No reason was recorded.')}</p>
     <div class="acts">${button('retry', a.id, 'Try again', 'b main')}</div>` + more;
   if (a.kind === 'rerun') return head(r.status) + `<div class="acts">${button('rerun', a.id, 'Run it again', 'b main')}</div>` + more;
-  if (a.kind === 'todo') return head(r.status) + `<p>It starts by itself. Nothing needs you.</p><div class="acts">${button('cancel', a.id, 'Cancel this task')}</div>`;
+  if (a.kind === 'todo') return head(r.status) + `<p>It starts by itself. Nothing needs you.</p><div class="acts">${button('cancel', a.id, 'Cancel this task')}</div>` + more;
   if (a.kind === 'run') return head(r.status) + (a.now ? `<p>${esc(a.now.replace(/^says: /, ''))}</p>` : '') +
     (a.stop ? `<div class="acts">${button('stop', a.stop, 'Stop')}</div>` : '') + more;
   return head(r.since && !r.live ? `${r.status} at ${clock(r.since)}` : r.status) + more;
@@ -226,25 +401,55 @@ function task(r, d, win, up = 0) {
     own ? `<div class="panel"><div class="say">${say(r, d)}</div>${steps(r.steps, d.timeline.now)}</div>` : ''}${lanes}${
     kids.length && !own && r.session ? `<div class="more"><a href="#${esc(r.session)}">Read the full log</a></div>` : ''}</details>`;
 }
+let current = '';                                          // the question on screen: it stays while you read, whatever comes in
+function nextFor(d) {
+  const all = d.timeline.questions, r = all.find(q => q.hide === current) || all[0];
+  if (!r) return '';
+  current = r.hide;
+  return `<h2 class="sec">Next for you</h2><div class="panel"><div class="say"><div class="of"><span>${esc([r.of, r.title].filter(Boolean).join(': '))}</span><span>${all.indexOf(r) + 1} of ${all.length}</span></div>${say(r, d)}${
+    all.length > 1 ? '<button type="button" class="b quiet" data-later>Not now, show the next one</button>' : ''}</div>
+    <div class="say">${r.holds.length ? `<p>Waiting for your answer: ${esc(r.holds.join(', '))}</p>` : '<p>No other task waits for this answer.</p>'}${steps(r.steps, d.timeline.now)}</div></div>`;
+}
+const DO = {retry: 'Try again', plan: 'Start', answer: 'Try again', rerun: 'Run again'};
+const ACT = {plan: 'start', rerun: 'rerun'};
+function waiting(r, d) {
+  const id = ['answer', 'retry'].includes(r.act.kind) ? r.task : r.act.id;
+  return `<li><details ${fold('later-' + r.hide)}><summary>${esc(r.title)}<small>${esc([r.status.replace(', needs you', ''), r.of].filter(Boolean).join(', '))}, ${ago(r.since)}</small></summary><div class="say">${say(r, d)}</div></details>${
+    r.act.kind === 'pr' ? `<a class="b" href="#/changes/${esc(r.act.change)}">See the change</a>` : id ? button(ACT[r.act.kind] || 'retry', id, DO[r.act.kind]) : ''}</li>`;
+}
+function spare(d) {                                        // what can wait, and what was settled without asking
+  const {later} = d.timeline, count = later.reduce((n, g) => n + g.rows.length, 0), ids = d.decided.map(i => i.id).join(',');
+  return (count ? `<details ${fold('later')}><summary>When you have time: ${count}</summary><ul>${later.map(g => g.rows.length === 1 ? waiting(g.rows[0], d) :
+      `<li><details ${fold('later-all-' + g.rows[0].hide)}><summary>One problem stopped ${plural(g.rows.length, 'task')}<small>${esc(g.cause)}</small></summary><ul>${g.rows.map(r => waiting(r, d)).join('')}</ul></details>${
+        button('retry', g.rows.map(r => r.task).join(','), 'Try all again')}</li>`).join('')}</ul></details>` : '') +
+    (d.decided.length ? `<details ${fold('decided')}><summary>Decided for you: ${d.decided.length}</summary><ul>${d.decided.map(i =>
+      `<li><details ${fold('decided-' + i.id)}><summary>${esc(i.question)}<small>${esc(i.answer || 'Left as it is')} (${esc(i.title)}, ${ago(i.when)})</small><u>Change</u></summary><div class="say">
+        <label>What should it be instead?<textarea data-draft="change-${esc(i.id)}">${esc(drafts['change-' + i.id])}</textarea></label>${button('change', i.id, 'Change it', 'b main')}</div></details></li>`).join('')}</ul>${
+      button('seen', ids, 'Clear this list', 'b', ' title="The decisions stay as they are."')}</details>` : '');
+}
 function home(d) {
-  const {needs, working, now, finished} = d.timeline, rows = [...needs, ...working];
+  const first = nextFor(d), rest = spare(d);
+  return `<main class="now">${first}${chart(d, first || rest)}${rest ? `<div class="spare">${rest}</div>` : ''}</main>`;
+}
+function chart(d, more) {
+  const {needs, working, now, finished} = d.timeline, rows = [...needs.filter(r => r.live), ...working];
   for (const r of rows) for (const c of r.children) c.lane = true;
-  const after = finished ? `<a class="after" href="#/tasks">${finished} finished today</a>` : '';
-  if (!rows.length) return `<main class="chart"><div class="empty"><p>Nothing is running and nothing waits for you.</p>
-    <p>Use New task to start one, or ask Claude Code to hand a task to AgentOps.</p></div>${after}</main>`;
+  const after = (d.dismissed ? `<div class="aside">${d.dismissed} dismissed${button('restore', '', 'Show again', 'b quiet')}</div>` : '') +
+    (finished ? `<a class="after" href="#/tasks">${finished} finished today</a>` : '');
+  if (!rows.length) return `<div class="chart"><div class="empty"><p>${more ? 'Nothing is running.' : 'Nothing is running and nothing waits for you.'}</p>
+    <p>Use New task to start one, or ask Claude Code or OpenCode to hand a task to AgentOps.</p></div>${after}</div>`;
   const win = range(rows, now), minutes = (win[1] - win[0]) / 60, step = [5, 10, 15, 30, 60, 120, 240].find(m => minutes / m <= 7) * 60;
   const offset = new Date(now * 1000).getTimezoneOffset() * 60, ticks = [];
   for (let t = Math.ceil((win[0] - offset) / step) * step + offset; t < now; t += step) ticks.push(t);
   const at = t => (t - win[0]) / (win[1] - win[0]) * 100;
-  return `<main class="chart"><div class="grid" aria-hidden="true">${ticks.map(t => `<i style="left:${at(t).toFixed(2)}%"></i>`).join('')}</div>
+  return `<div class="chart"><div class="grid" aria-hidden="true">${ticks.map(t => `<i style="left:${at(t).toFixed(2)}%"></i>`).join('')}</div>
     <div class="axis" aria-hidden="true">${ticks.map((t, i) => at(t) < 3 || at(t) > 86 ? '' :
       `<span class="${i % 2 || at(t) > 66 || at(t) < 8 ? 'q' : ''}" style="left:${at(t).toFixed(2)}%">${clock(t)}</span>`).join('')}<strong>Now, ${clock(now)}</strong></div>
-    ${needs.length ? '<h2 class="sec">Needs you</h2>' + needs.map(r => task(r, d, win)).join('') : ''}
-    ${working.length ? '<h2 class="sec">Working</h2>' + working.map(r => task(r, d, win)).join('') : ''}${after}</main>`;
+    <h2 class="sec">Working</h2>${rows.map(r => task(r, d, win)).join('')}${after}</div>`;
 }
-function headline({need_count: n, agent_count: m}) {
-  const needs = n ? `${plural(n, 'task')} ${n === 1 ? 'needs' : 'need'} you` : '', runs = m ? `${plural(m, 'agent')} ${m === 1 ? 'is' : 'are'} working` : '';
-  return needs || runs ? [needs || 'Nothing needs you', runs].filter(Boolean).join(', ') : 'All quiet';
+function headline({questions: {length: n}, agent_count: m}) {
+  const runs = m ? `${plural(m, 'agent')} ${m === 1 ? 'is' : 'are'} working` : '';
+  return n || m ? [n ? plural(n, 'question') + ' for you' : 'No questions for you', runs].filter(Boolean).join(', ') : 'All quiet';
 }
 
 /* ---- All tasks: sessions and task files ---- */
@@ -257,6 +462,13 @@ const tokens = u => !u || !u.calls ? '' :
   `${k(u.input)} tokens in, ${k(u.output)} out, ${k(u.cache_read)} cache read, ${k(u.cache_write)} cache write, list price ${esc(u.list_label || 'unknown')}`;
 const price = l => !l.spent || !l.spent.calls ? `$${l.cost.toFixed(2)}` : l.spent.list_label === 'no price' ? 'no price' :
   `$${l.spent.list.toFixed(2)}${l.spent.unpriced.length ? '+' : ''}`;       // the +: a model in it has no price
+const listed = u => String(u.list_label || '').replace(/ \(what the API[^)]*\)/, '');      // the page says that once
+const NOT_A_BILL = 'Estimate at list price. A Claude subscription covers the Claude part.';
+const estimate = t => !t.usage_total?.calls ? '' : t.usage_total.list_label === 'no price' ? 'no price' :
+  `est. $${t.usage_total.list.toFixed(2)}${t.usage_total.unpriced.length ? '+' : ''}`;
+const split = costs => esc(NOT_A_BILL + costs.map(c => `\n${c.name}: ${c.list_label}`).join(''));
+const costTable = (costs, total) => `<table>${costs.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.list_label)}</td></tr>`).join('')}
+  <tr><td><b>Total</b></td><td><b>${esc(listed(total))}</b></td></tr></table><p class="small">${NOT_A_BILL}</p>`;
 const links = t => (t.issue ? link(t.issue.url, 'Issue ' + t.issue.label) + ' ' : '') + t.prs.slice(-3).map(p => link(p.url, 'Pull request ' + p.label)).join(' ');
 const busy = t => t.state === 'working' || t.busy > 0;
 const repoOf = t => (t.issue || t.prs.at(-1))?.label.split(/[#!]/)[0] || t.project;   // worktree folders make poor tags
@@ -273,46 +485,64 @@ function doing(t) {
   }
   return busy(t) ? (t.events.at(-1) || 'Working') : t.you;
 }
-const card = t => `<div class="item ${t.urgent ? 'urgent' : ''}">${t.id ? `<a href="#${esc(t.id)}"><b>${esc(t.title)}</b></a>` : `<b>${esc(t.title)}</b>`}
+const card = t => `<div class="item ${t.urgent ? 'urgent' : ''}"><div class="headrow"><a href="#${esc(t.id)}"><b>${esc(t.title)}</b></a>
   <span class="small">${ago(t.last)}${t.harness ? ' in ' + esc(t.harness) : ''}</span>
-  <div class="doing">${esc(doing(t))}</div><div>${chips(t)}</div></div>`;
+  <span class="push" title="${split(t.costs)}">${estimate(t)}</span>${button('close', t.id, 'Close', '', ' title="Take it off this page for good. Nothing is stopped."')}</div>
+  <div class="doing">${esc(doing(t))}</div>${t.lanes.length ? '' : track(t.stages)}<div>${chips(t)}</div></div>`;
+function track(steps, here) {
+  return !steps.length ? '' : `<div class="track">${steps.map((s, i) => {
+    const to = s.url || (s.id ? toAgent(s.id) : ''), cls = `step ${esc(s.state)} ${here && s.id === here ? 'here' : ''}`;
+    return (i ? '<i class="rail"></i>' : '') + (!to || here && s.id === here ? `<span class="${cls}">${esc(s.name)}</span>` :
+      `<a class="${cls}" href="${esc(to)}" title="${s.url ? 'Open the pull request' : 'Open this log'}" ${s.url ? 'target="_blank" rel="noopener"' : ''}>${esc(s.name)}</a>`);
+  }).join('')}</div>`;
+}
 function list(d) {
   const match = d.tasks.filter(t => (!filter || tags(t).includes(filter)) && (!kindFilter || t.kinds.includes(kindFilter)));
   const active = match.filter(t => t.urgent || busy(t)).sort((a, b) => b.urgent - a.urgent);
   const idle = match.filter(t => !t.urgent && !busy(t));
   const only = [filter, kindFilter && (KINDS[kindFilter] || kindFilter)].filter(Boolean).map(esc).join(' + ');
-  return `<main class="page"><h2>Sessions</h2>${only ? `<div>Only ${only} <button type="button" data-tag="">Show all</button></div>` : ''}${
+  return `<main>${planStrip(d)}<div class="page"><h2>Sessions</h2>${only ? `<div>Only ${only} <button type="button" data-tag="">Show all</button></div>` : ''}${
     active.map(card).join('') || '<div class="dim">No session is running or waiting for you.</div>'}${
     idle.length ? `<button type="button" data-idle>${showIdle ? 'Hide' : 'Show'} ${plural(idle.length, 'idle session')}</button>` : ''}${
-    showIdle ? idle.map(card).join('') : ''}${tasklist(d)}</main>`;
+    showIdle && idle.length ? button('close', idle.map(t => t.id).join(','), `Close all ${idle.length}`, '', ` data-many="${idle.length}"`) + idle.map(card).join('') : ''}${
+    tasklist(d)}${d.closed.length ? `<h2>Closed sessions</h2><details ${fold('closed')}><summary>${plural(d.closed.length, 'session')}</summary>${d.closed.map(c =>
+      `<div class="item headrow"><span>${esc(c.title)}</span><span class="push">closed ${ago(c.when)}</span>${button('reopen', c.id, 'Reopen', '')}</div>`).join('')}</details>` : ''}</div></main>`;
+}
+const folderOf = t => t.repo + '/' + t.name.split('/').slice(0, -1).join('/');
+const isToday = t => new Date(t.mtime * 1000).toDateString() === new Date().toDateString();
+const ended = t => t.status === 'done' || t.status === 'cancelled';
+function planStrip(d) {                                     // each plan as a line of its tasks
+  const SAYS = {done: 'finished', blocked: 'stopped, needs you', planned: 'waits for you to start', running: 'running', todo: 'up next', cancelled: 'cancelled'};
+  const byPlan = {}, kind = t => t.status === 'diagnosing' ? 'running' : t.status;
+  for (const t of d.taskfiles) if (t.plan || t.plan_spent) (byPlan[folderOf(t)] ??= []).push(t);
+  const plans = Object.entries(byPlan).filter(([, ts]) => ts.some(t => !ended(t) || isToday(t)));
+  return !plans.length ? '' : `<div class="strip"><div class="plans">${plans.map(([name, ts]) => `<div><b>${esc((name.split('/').at(-1)[0] || '').toUpperCase() + name.split('/').at(-1).slice(1).replaceAll('-', ' '))}</b><div class="small">${esc(name.split('/')[0])}</div></div>
+    <div class="beads">${ts.map(t => `<i class="${esc(kind(t))}" role="img" title="${esc(t.title)}: ${SAYS[kind(t)] || esc(t.status)}" aria-label="${esc(t.title)}: ${SAYS[kind(t)] || esc(t.status)}"></i>`).join('')}</div>
+    <div>${ts.filter(t => t.status === 'done').length} of ${ts.length} finished<div class="small" title="${esc(tokens(ts[0].plan_spent))}">${ts[0].plan_spent?.calls ? 'list price ' + esc(listed(ts[0].plan_spent)) : 'No model calls yet'}</div></div>`).join('')}</div></div>`;
 }
 function tasklist(d) {
-  const today = new Date().toDateString(), recent = t => new Date(t.mtime * 1000).toDateString() === today;
   const NAMES = {blocked: 'Stopped, needs you', planned: 'Waiting for you to start', running: 'Running', todo: 'Up next', done: 'Finished today', cancelled: 'Cancelled'};
   const groups = Object.fromEntries(Object.keys(NAMES).map(s => [s, []]));
   for (const t of d.taskfiles) {
     const status = t.status === 'diagnosing' ? 'running' : t.status;
-    if (groups[status] && (status !== 'done' || recent(t))) groups[status].push(t);
+    if (groups[status] && (status !== 'done' || isToday(t))) groups[status].push(t);
   }
-  const plans = new Set(), folder = t => t.repo + '/' + t.name.split('/').slice(0, -1).join('/');
-  const first = t => !plans.has(folder(t)) && plans.add(folder(t));         // one Start button per plan
-  const byPlan = {};
-  for (const t of d.taskfiles) if (t.plan_spent) (byPlan[folder(t)] ??= []).push(t);
-  const ended = t => t.status === 'done' || t.status === 'cancelled';
-  const shownPlans = Object.entries(byPlan).filter(([, ts]) => ts.some(t => !ended(t) || recent(t)));
-  const id = t => t.repo + '/' + t.name;
-  return `<h2>Task files</h2>` + (Object.keys(NAMES).filter(s => groups[s].length).map(s => `<h3>${NAMES[s]}</h3>` + groups[s].map(t =>
-    `<div class="item"><b>${esc(t.title)}</b> ${t.type === 'development' ? '' : kindBadge(t.type)}
-      <div class="small">${esc(id(t))}${t.after.length ? ', after ' + esc(t.after.join(', ')) : ''}${t.from ? ', from ' + esc(t.from) : ''}</div>
-      ${tokens(t.spent) ? `<div class="small">${tokens(t.spent)}</div>` : ''}
-      ${t.reason ? `<div class="small">${esc(t.reason)}</div>` : ''}${t.result ? `<div class="small">${esc(t.result)}</div>` : ''}
-      ${t.status === 'blocked' || t.status === 'cancelled' ? button('retry', id(t), 'Try again', '') : ''}
-      ${t.status === 'planned' && first(t) ? button('start', id(t), t.plan ? 'Start the plan' : 'Start', '') : ''}
-      ${t.status === 'todo' || t.status === 'planned' ? button('cancel', id(t), 'Cancel', '') : ''}</div>`).join('')).join('') ||
-    '<div class="dim">No task files waiting, running or finished today.</div>') +
-    (shownPlans.length ? '<h2>Plans</h2>' + shownPlans.map(([name, ts]) => `<div class="item"><b>${esc(name)}</b>
-      <div class="small">${ts.filter(t => t.status === 'done').length} of ${ts.length} tasks finished</div>
-      <div class="small">${tokens(ts[0].plan_spent) || 'No model calls yet'}</div></div>`).join('') : '');
+  const plans = new Set(), first = t => !plans.has(folderOf(t)) && plans.add(folderOf(t));         // one Start button per plan
+  const id = t => t.repo + '/' + t.name, same = p => String(p || '').replaceAll('\\', '/').toLowerCase();
+  const lastRun = t => d.tasks.flatMap(s => s.agents).filter(a => a.task_file && same(a.task_file) === same(t.path)).sort((a, b) => a.start - b.start).at(-1);
+  const logLink = t => { const run = lastRun(t); return run ? `<a class="small" href="${toAgent(run.id)}">Open the last log</a>` : ''; };
+  const from = t => { const s = d.tasks.find(s => s.id === t.from); return s ? `<a href="#${esc(s.id)}">${esc(s.title)}</a>` : esc(t.from); };
+  const queued = groups.todo.length;
+  return `<h2>Task files</h2>` + (d.watcher || !queued ? '' : `<p class="note">${plural(queued, 'task')} ${queued === 1 ? 'waits' : 'wait'} for a watcher.
+    Start it with <code>python loop.py --watch</code>, or run <code>.\\autostart.ps1</code> once to have it at every sign-in.</p>`) + (Object.keys(NAMES).filter(s => groups[s].length).map(s => `<h3>${NAMES[s]}</h3>` + groups[s].map(t =>
+    `<div class="tf ${s}"><i></i><div><b>${esc(t.title)}</b> ${t.type === 'development' ? '' : kindBadge(t.type)}
+      <div class="small">${esc(id(t))}${t.after.length ? ', after ' + esc(t.after.join(', ')) : ''}${t.from ? ', from ' + from(t) : ''}</div>
+      ${t.reason ? `<div>${esc(t.reason)}</div>` : ''}${t.result ? `<div class="small">${esc(t.result)}</div>` : ''}${logLink(t)}</div>
+      <div class="end">${t.status === 'blocked' || t.status === 'cancelled' ? button('retry', id(t), 'Try again', '') : ''}${
+      t.status === 'planned' && first(t) ? button('start', id(t), t.plan ? 'Start the plan' : 'Start', 'main') : ''}${
+      t.status === 'todo' || t.status === 'planned' ? button('cancel', id(t), 'Cancel', '') : ''}${
+      t.spent?.calls ? `<div class="small" title="${esc(tokens(t.spent))}">list price ${esc(listed(t.spent))}</div>` : ''}</div></div>`).join('')).join('') ||
+    '<div class="dim">No task files waiting, running or finished today.</div>');
 }
 
 /* ---- One session ---- */
@@ -320,18 +550,20 @@ const skills = list => `<div class="small">Skills: ${list === null ? 'not record
 const used = a => !(a.given || []).length ? '' : `<div class="small">Given: ${a.given.map(esc).join(', ')}${
   a.given.some(g => g.startsWith('knowledge base ')) ?
   '<br>Opened: ' + (a.opened.length ? a.opened.map(esc).join(', ') : 'no documents from the knowledge base') : ''}</div>`;
+const runButtons = a => (a.can_stop ? button('stop', a.id, 'Stop', '') : '') + (a.can_rerun ? button('rerun', a.id, 'Run it again', '') : '') +
+  (a.can_pr ? `<a href="#/changes/${esc(a.change)}">See the change</a>` : '');
+const lines = (id, short) => (logs[id]?.lines?.length ? logs[id].lines : short || []).map(esc).join('\n') || 'Nothing logged yet.';
 function box(a, key) {
   const live = LIVE.includes(a.state);
-  return `<div class="item"><b>${esc(a.title)}</b> <span class="small">${esc(a.state)}</span> ${kindBadge(a.kind)}
+  return `<div class="item"><a href="${toAgent(a.id)}"><b>${esc(a.title)}</b></a> <span class="small">${esc(a.state)}</span> ${kindBadge(a.kind)}
     <div class="small">${esc(a.model)}, ${span(a.seconds)}, ${plural(a.tools, 'tool call')}, ${tokens(a.spent) || esc(a.usage)}</div>
     ${skills(a.skills)}${used(a)}
     ${a.handed ? `<div class="small">Handed: ${esc(a.handed.slice(0, 90))}</div>` : ''}
     ${a.returned ? `<div class="small">Returned: ${esc(a.returned.slice(0, 110))}</div>` : ''}
     ${live && a.events.length ? `<div class="small">Now: ${esc(a.events.at(-1).slice(0, 90))}</div>` : ''}
-    ${a.can_stop ? button('stop', a.id, 'Stop', '') : ''}${a.can_rerun ? button('rerun', a.id, 'Run it again', '') : ''}${
-    a.can_pr ? button('open_pr', a.id, 'Open pull request', '') : ''}
+    ${runButtons(a)}
     <button type="button" data-key="${esc(key)}" data-run="${esc(a.id)}" aria-expanded="${shown.has(key)}">${shown.has(key) ? 'Hide' : 'Show'} log</button>
-    ${shown.has(key) ? `<pre data-log="${esc(key)}">${(logs[a.id] || a.events).map(esc).join('\n')}</pre>` : ''}</div>`;
+    ${shown.has(key) ? `<pre data-log="${esc(key)}">${lines(a.id, a.events)}</pre>` : ''}</div>`;
 }
 function column(t, name, title) {
   const all = t.agents.filter(a => a.role === name);
@@ -346,74 +578,395 @@ function past(t) {
     `<tr><td>${clock(h.when)}</td><td>${esc(h.task)}</td><td>${esc(h.what)}</td><td>${esc(h.why)}${h.notes ?
       `<details ${fold('note-' + h.task + h.when)}><summary>Notes</summary><div class="ask">${esc(h.notes)}</div></details>` : ''}</td></tr>`).join('')}</table></div>`;
 }
-const parts = t => !t.lanes?.length ? '' : `<h2>Tasks</h2><div class="scroll"><table><tr><th>Task</th><th>Result</th><th>Fixes</th><th>List price</th></tr>${
-  t.lanes.map(l => `<tr><td><b>${esc(l.title || l.name)}</b>${l.summary && l.summary !== l.title ? `<div class="small">${esc(l.summary)}</div>` : ''}</td>
-    <td>${esc(l.state)}</td><td>${Number(l.rounds) || 0}</td><td>${price(l)}</td></tr>`).join('')}</table></div>`;
-function fixbox(t) {
-  const run = t.agents.filter(a => a.can_fix).at(-1);
+const laneRow = l => `<div class="name"><b>${esc(l.title || l.name)}</b>${l.summary && l.summary !== l.title ? `<span class="small">${esc(l.summary)}</span>` : ''}</div>
+  ${track(l.steps)}<div>${esc(l.state)}${l.rounds ? `<span class="small">${l.rounds === 1 ? '1 fix' : Number(l.rounds) + ' fixes'}</span>` : ''}</div>
+  <div title="${split(l.costs)}">${price(l)}</div>`;
+const parts = t => !t.lanes.length ? track(t.stages) : `<h2>Tasks</h2><p class="small">Click a step to open its log. The price is the list price.</p>
+  <div class="lanes">${t.lanes.map(laneRow).join('')}</div>${t.earlier.length ? `<details ${fold('earlier-' + t.id)}><summary>${t.earlier.length} earlier</summary>
+  <div class="lanes">${t.earlier.map(laneRow).join('')}</div></details>` : ''}`;
+function fixbox(run) {
   return !run ? '' : `<h2>Send it back with notes</h2><label>What did "${esc(run.title)}" get wrong?
     <textarea data-draft="fix-${esc(run.id)}">${esc(drafts['fix-' + run.id])}</textarea></label>${button('fix', run.id, 'Send notes', 'main')}`;
 }
 function full(t) {
-  const reports = t.agents.filter(a => a.role === 'Reviews' && a.report), stage = t.pipeline.stage;
-  return `<main class="page"><p>${esc(doing(t))}</p>${stage === null ? '' : `<p class="dim">Step ${stage + 1} of ${STAGES.length}: ${STAGES[stage]}</p>`}
+  const reports = t.agents.filter(a => a.role === 'Reviews' && a.report);
+  return `<main class="page"><div class="headrow"><span>${esc(doing(t))}</span>${button('close', t.id, 'Close session', '', ' title="Take it off the dashboard for good. Nothing is stopped."')}</div>
     <div>${chips(t)} ${links(t)}</div>
     ${t.queue ? `<h2>Queue, round ${esc(t.queue.round)}</h2><p>${esc(t.queue.stage)}</p><p class="small">${esc(t.queue.detail)}</p>
       <details ${fold('queue-scope', true)}><summary>What this run covers</summary><ul>${(t.queue.features || []).map(f => `<li>${esc(f)}</li>`).join('')}</ul></details>
       <ol>${t.queue.steps.map(s => `<li>${s === t.queue.stage ? `<b>${esc(s)}</b>` : esc(s)}</li>`).join('')}</ol>` : ''}
     ${t.action ? `<div class="note"><b>What you need to do</b><div class="ask">${esc(t.action.text || t.you)}</div>${t.action.links.map(u => link(u, u)).join('<br>')}</div>` : ''}
-    ${parts(t)}${fixbox(t)}
+    ${parts(t)}${fixbox(t.agents.filter(a => a.can_fix).at(-1))}
+    ${t.costs.length ? '<h2>Cost estimate</h2>' + costTable(t.costs, t.usage_total) : ''}
     <h2>Log</h2><div class="small">${esc(t.model || '')} ${plural(t.agents.length, 'agent')}, $${t.cost.toFixed(2)} paid, ${tokens(t.usage_total) || k(t.tokens) + ' tokens out'}</div>${skills(t.skills)}
-    <pre data-log="session">${(logs[t.id]?.length ? logs[t.id] : t.events).map(esc).join('\n')}</pre>
+    <pre data-log="session">${lines(t.id, t.events)}</pre>
     <button type="button" data-copy="${esc(t.id)}">Copy session ID</button>
     ${reports.length ? '<h2>Review reports</h2>' + reports.slice(-4).reverse().map(a => `<div class="item"><b>${esc(a.title)}</b> <span class="small">${esc(a.model)}</span><div class="ask">${esc(a.report)}</div></div>`).join('') : ''}
     <div class="cols">${column(t, 'Coding', 'Coding')}${column(t, 'Reviews', 'Reviews')}${column(t, 'Helpers', 'Helpers')}</div>${past(t)}</main>`;
+}
+
+/* ---- One agent: its whole log, what the checks said, and the other rounds of its task ---- */
+const results = id => logs[id]?.result ? `<h2>Checks</h2><div class="ask">${esc(logs[id].result)}</div>` : '';
+function agent(id, t, a) {
+  if (!a) return `<main class="page"><p>${t ? `The session's own log. <a href="#${esc(t.id)}">Open the session</a>` : 'This run is no longer listed. Its log is kept.'}</p>
+    <pre class="tall" data-log="${esc(id)}" tabindex="0" aria-label="Log">${lines(id, t?.events)}</pre>${results(id)}</main>`;
+  const n = {Code: 0, Review: 0}, rounds = (a.worktree ? t.agents.filter(o => o.worktree === a.worktree && o.role !== 'Helpers') : [])
+    .sort((x, y) => x.start - y.start).map(o => ({name: o.role === 'Reviews' ? `Review ${++n.Review}` : n.Code++ ? `Fix ${n.Code - 1}` : 'Code', id: o.id,
+      state: LIVE.includes(o.state) ? 'live' : /fail|stopped/.test(o.state) ? 'failed' : 'done'}));
+  const own = [...t.lanes, ...t.earlier].find(l => l.runs.includes(a.id));      // the task this run belongs to
+  return `<main class="page"><p><a href="#${esc(t.id)}">${esc(t.title)}</a></p>
+    <p class="small">${esc(a.state)}, ${esc(a.model)}, ${span(a.seconds)}, ${plural(a.tools, 'tool call')}, ${tokens(a.spent) || esc(a.usage)}</p>
+    ${rounds.length > 1 ? track(rounds, a.id) : ''}${runButtons(a)}
+    <h2>Log</h2>${skills(a.skills)}${used(a)}<pre class="tall" data-log="${esc(a.id)}" tabindex="0" aria-label="Log">${lines(a.id, a.events)}</pre>${results(a.id)}
+    ${a.report && !LIVE.includes(a.state) ? `<h2>${a.role === 'Reviews' ? 'What the review said' : 'What it reported'}</h2><div class="ask">${esc(a.report)}</div>` : ''}
+    ${own?.costs.length ? '<h2>Cost estimate for this task</h2>' + costTable(own.costs, own.spent) : ''}${fixbox(a.can_fix ? a : null)}</main>`;
 }
 
 /* ---- Spending, settings, new task ---- */
 function money(d) {
   const panel = d.usage[period] || {rows: [], total: {}}, total = panel.total || {};
   const cells = r => `<tr><td>${esc(r.role)}</td><td>${esc(r.model)}</td><td>${r.calls}</td><td>${k(r.input)}</td><td>${k(r.output)}</td>` +
-    `<td>${k(r.cache_read)}</td><td>${k(r.cache_write)}</td><td>${esc(r.paid_label)}</td><td>${esc(r.list_label)}</td></tr>`;
-  return `<main class="page"><div>${[['today', 'Today'], ['7', '7 days'], ['30', '30 days']].map(([key, label]) =>
-    `<button type="button" data-period="${key}" aria-pressed="${period === key}">${label}</button>`).join('')}</div>
-    <p class="dim">List price is what the API would charge. It is not a bill.</p>
-    <div class="scroll"><table><tr><th>Role</th><th>Model</th><th>Calls</th><th>Input</th><th>Output</th><th>Cache read</th><th>Cache write</th><th>Paid</th><th>List price</th></tr>
+    `<td>${k(r.cache_read)}</td><td>${k(r.cache_write)}</td><td>${esc(r.paid_label)}</td><td>${esc(listed(r))}</td></tr>`;
+  const priced = panel.rows.filter(r => r.list > 0).sort((a, b) => b.list - a.list), top = priced.slice(0, 8), rest = priced.slice(8);
+  if (rest.length) top.push({role: `${rest.length} more`, model: '', calls: rest.reduce((n, r) => n + r.calls, 0), list: rest.reduce((n, r) => n + r.list, 0)});
+  const most = Math.max(...top.map(r => r.list)), dollars = n => '$' + (n < 0.01 ? n.toFixed(4) : n.toFixed(2));
+  return `<main><div class="strip"><div class="tabs" role="group" aria-label="Period">${[['today', 'Today'], ['7', '7 days'], ['30', '30 days']].map(([key, label]) =>
+      `<button type="button" data-period="${key}" aria-pressed="${period === key}">${label}</button>`).join('')}</div>
+    <div class="sum"><div><b>${dollars(total.list || 0)}</b>at list price</div><div><b>${dollars(total.paid || 0)}</b>paid per call</div></div>
+    <p class="small">List price is what the API would charge. It is not a bill: a Claude subscription covers the Claude part.</p>
+    ${top.length ? `<div class="bars">${top.map(r => `<span>${esc(ROLE[r.role] || r.role)}<small>${esc(modelName(r.model))}</small></span>
+      <span class="bar" title="${esc(r.model)}: ${plural(r.calls, 'call')}, ${dollars(r.list)}"><i style="width:${(r.list / most * 82).toFixed(1)}%"></i>${dollars(r.list)}</span>`).join('')}</div>` : ''}</div>
+    <div class="page"><h2>Every model</h2><div class="scroll"><table class="num"><tr><th>Role</th><th>Model</th><th>Calls</th><th>Input</th><th>Output</th><th>Cache read</th><th>Cache write</th><th>Paid</th><th>List price</th></tr>
     ${panel.rows.map(cells).join('') || '<tr><td colspan="9">No model calls in this period.</td></tr>'}
-    ${panel.rows.length ? cells({...total, role: 'Total', model: ''}) : ''}</table></div></main>`;
+    ${panel.rows.length ? cells({...total, role: 'Total', model: ''}) : ''}</table></div></div></main>`;
 }
+/* ---- Finished changes ---- */
+let ready = null, reading = {};                            // the list, and what each opened change holds
+const home_pc = ['127.0.0.1', 'localhost'].includes(location.hostname);    // a phone can't use a window on the computer
+async function loadChanges() {
+  const out = await call('changes', {}).catch(() => ({ok: false, message: 'The dashboard did not answer.'}));
+  ready = out.ok ? out.message : []; if (!out.ok) alert(out.message);
+  const id = where().split('/')[2];
+  if (id && ready.some(c => c.id === id)) {
+    const got = await call('read_change', {id}).catch(() => ({ok: false, message: 'The dashboard did not answer.'}));
+    reading[id] = got.ok ? got.message : {error: got.message};
+  }
+  redraw();
+}
+function changesPage() {
+  if (!ready) return '<main><div class="strip"><p>Looking at your repositories…</p></div></main>';
+  const line = c => `<div class="chg"><div><a href="#/changes/${esc(c.id)}">${esc(c.title)}</a><div class="small">${esc(c.repo)}, finished ${ago(c.when)}${
+    c.stale ? '. <span class="warn">Changed after it was checked</span>' : ''}${c.pull_request ? '. Has a pull request' : ''}</div></div>${button('aside', c.id, c.aside ? 'Take back' : 'Put aside', 'b quiet')}</div>`;
+  const now = ready.filter(c => !c.aside), rest = ready.filter(c => c.aside);
+  return `<main style="flex:1;background:#141414"><div class="strip">${now.length ? `<p>These passed the review and every check. They wait on their own branch until you merge them.</p>${now.map(line).join('')}` :
+      '<p>No finished change waits for you. When a task passes its review and checks, it shows here.</p>'}
+    ${rest.length ? `<details ${fold('aside')}><summary>Put aside: ${rest.length}</summary>${rest.map(line).join('')}</details>` : ''}</div></main>`;
+}
+const diffLine = l => `<div${l[0] === '+' ? ' class="add"' : l[0] === '-' ? ' class="del"' : l.startsWith('@@') ? ' class="hunk"' : ''}>${esc(l) || ' '}</div>`;
+function changePage(id) {
+  const c = ready?.find(c => c.id === id), v = reading[id];
+  if (!ready || c && !v) return '<main><div class="strip"><p>Reading the change…</p></div></main>';
+  if (!c) return '<main><div class="strip"><p>This change is merged or gone. <a href="#/changes">See what is left</a></p></div></main>';
+  if (v.error) return `<main><div class="strip"><p>${esc(v.error)}</p></div></main>`;
+  const stop = c.stale ? 'Its branch was changed after the checks, so it can\'t be merged here.' : !c.into ? 'The project\'s folder has no branch checked out.' :
+    v.clashes.length ? `${c.into} changed the same lines in ${v.clashes.join(', ')}. An agent can put both together.` : '';
+  const can = !stop, sum = key => v.files.reduce((n, f) => n + (f[key] || 0), 0);
+  return `<main><div class="change"><p>${esc(c.repo)}, finished ${ago(c.when)}. ${plural(v.files.length, 'file')}, ${plural(sum('added'), 'line')} added, ${sum('deleted')} removed.</p>
+      ${stop ? `<p>${esc(stop)}</p>` : `<p>Merging puts it into ${esc(c.into)} on this computer. Nothing is pushed.</p>`}
+      <div class="acts">${can ? button('merge_change', id, `Merge into ${c.into}`, 'b main', ` data-into="${esc(c.into)}"`) : ''}${!c.stale && v.clashes.length ? button('fit_change', id, `Make it fit ${c.into}`, 'b main') : ''}${c.can_pr && !c.stale ? button('change_pr', id, 'Open pull request', 'b') : ''}${
+        c.pull_request ? link(c.pull_request, 'Pull request') : ''}${home_pc ? button('open_folder', id, 'Open its folder', 'b') : ''}</div>
+      <details ${fold('ask-' + id)}><summary>Ask for something different</summary><label>What should be different?<textarea data-draft="ask-${esc(id)}">${esc(drafts['ask-' + id])}</textarea></label>${
+        button('ask_change', id, 'Send it back', 'b main')}</details>
+      ${v.verdict ? `<details ${fold('verdict-' + id)}><summary>What the final review said</summary><div class="ask">${esc(v.verdict)}</div></details>` : ''}</div>
+    <div class="page">${v.files.map((f, i) => `<details class="file" ${fold(`file-${id}-${f.path}`, i < 5 && (f.added || 0) + (f.deleted || 0) < 400)}><summary><b>${esc(f.path)}</b>${
+      f.added === null ? '<span class="plus">not text</span>' : `<span class="plus">+${f.added}</span><span class="minus">−${f.deleted}</span>`}</summary>${
+      f.patch ? `<div class="diff" tabindex="0" role="region" aria-label="Lines of ${esc(f.path)}">${f.patch.split('\n').map(diffLine).join('')}</div>` : `<p class="small">${f.cut ? 'Too long to show here.' : 'No lines to show.'}</p>`}${
+      f.patch && f.cut ? '<p class="small">The rest is too long to show here. Open its folder to read it all.</p>' : ''}</details>`).join('')}</div></main>`;
+}
+/* ---- Settings ---- */
+let scope = '', editing = null, stamp = '', crew = 'roles.coder';      // the repository shown ('' for all), the open setting, the file as it was then, the agent
+const TIERS = {free: 'easy tasks', cheap: 'normal tasks', strong: 'hard tasks'};
+const ROLE = {coder: 'Coder', reviewer: 'Reviewer', final: 'Final check', planner: 'Planner', learner: 'Learner', 'planner-helper': "Planner's helpers"};
+const LABELS = {
+  'roles.coder.models': ['Coder', 'Writes the code'],
+  'roles.reviewer.models': ['Reviewer', 'Reads each change and sends it back when something is wrong'],
+  'roles.final.models': ['Final check', 'Has the last word before a change is ready'],
+  'roles.planner.models': ['Planner', 'Splits a goal into tasks'],
+  'roles.learner.models': ['Learner', 'Turns finished sessions into lessons for next time'],
+  'pull_requests': ['Pull requests', 'By itself, it pushes the branch and opens one when everything has passed'],
+  'questions': ['How much it asks you', 'Small questions can get the suggested answer. Now lists those, and you can change them'],
+  'roles.coder.escalate': ['Use a stronger model when stuck', 'After failed fixes, the next kind of coder takes over'],
+  'roles.coder.ponytail': ['Smallest change that works', 'Tells the coder to leave out what nobody asked for'],
+  'unblock_attempts': ['Tries to get unstuck by itself', 'Before a stopped task asks you'],
+  'timeline.waiting': ['Tasks that wait for you', 'How the time they wait is drawn on Now'],
+  'timeline.running': ['Agents at work', 'How the time they work is drawn on Now'],
+  'unblock_model': ['Model for getting unstuck', 'Runs in the same tool as the final check'],
+  'limits.openrouter_daily_usd': ['OpenRouter limit per day', 'In dollars'],
+  'limits.stop_at_budget': ['Stop at that limit', 'When off, you only get a notification'],
+  'limits.tasks_per_day': ['Tasks per day', '0 means no limit'],
+  'limits.fix_rounds': ['Fix rounds', 'How often a change goes back before it stops'],
+  'limits.worker_minutes': ['Minutes per worker', 'A worker that runs longer is stopped'],
+  'limits.stall_seconds': ['Seconds without a sign of life', 'After that a worker counts as stuck'],
+  'skills.offer': ['Skills the planner may choose from', 'It gives a task one only when it clearly fits'],
+  'knowledge_bases': ['Document folders', 'The planner may choose these for a task'],
+};
+const SOURCES = {'built in': 'Built in', 'your settings': 'Set by you', 'this repository': 'Set for this repository'};
+const source = r => LISTS.includes(r.kind) && !r.items.length && !r.set ? '' : !r.set && r.source === (scope ? 'this repository' : 'your settings') ? 'Follows another setting' :
+  scope && r.source === 'your settings' ? 'General setting' : SOURCES[r.source] || `Set by ${r.source}, which wins over this page`;
+function label(name) {
+  if (LABELS[name]) return LABELS[name];
+  const [part, who, what, tier] = name.split('.');
+  if (what === 'tiers') return [`Coder, ${TIERS[tier] || tier}`, ''];
+  const of = part === 'roles' ? ROLE[who] || who : KINDS[who] || who;
+  return [of + (what === 'skills' ? ': skills' : what === 'knowledge_bases' ? ': documents' : ''),
+    what !== 'models' ? '' : part === 'roles' ? 'A reviewer of your own' : 'Answers questions, changes nothing'];
+}
+const scopeOf = d => d.settings.scopes.find(s => s.name === scope) || d.settings.scopes[0];
+const draftOf = r => 'set-' + r.setting;
+const LISTS = ['names', 'offer', 'bases', 'folders', 'servers'];
+const modelName = m => { const [, tool, name] = /^(claude-code|codex):(.+)$/.exec(m) || []; return tool ? `${name} in ${tool === 'codex' ? 'Codex' : 'Claude Code'}` : m.split('/').at(-1); };
+function editor(r, d) {
+  const key = draftOf(r), now = drafts[key] ?? r.items.join('\n');
+  const known = [...new Set(d.settings.scopes.flatMap(s => s.rows).filter(o => o.kind === 'models').flatMap(o => o.items))].filter(m => !now.split('\n').includes(m));
+  return `<div class="edit"><textarea data-draft="${esc(key)}" aria-label="Models for ${esc(label(r.setting)[0])}">${esc(now)}</textarea>
+    <p class="small">One model per line. The first is used, the next ones when it fails.</p>
+    ${known.map(m => `<button type="button" class="pill" data-model="${esc(m)}" data-into="${esc(key)}" title="${esc(m)}">Add ${esc(modelName(m))}</button>`).join('')}
+    <div class="acts" style="margin-top:10px">${button('setting', r.setting, 'Save', 'b main', ` data-kind-of="${r.kind}"`)}<button type="button" class="b" data-edit="">Cancel</button></div></div>`;
+}
+// where a value comes from, and the way back
+const origin = r => { const text = source(r); return `<div class="small">${esc(text)}${r.set ? `${text ? '. ' : ''}${button('setting', r.setting, scope ? 'Use the general setting' : 'Use the built-in', 'plain', ' data-reset="1"')}` : ''}</div>`; };
+function modelBlock(r, d, name = 'Models') {
+  return `<div class="blk"><div class="headrow"><h3>${esc(name)}</h3>${editing === r.setting ? '' : `<button type="button" class="plain" data-edit="${esc(r.setting)}" aria-label="Change ${esc(label(r.setting)[0])}">Change</button>`}</div>
+    ${editing === r.setting ? editor(r, d) : r.items.length ? `<ol class="models">${r.items.map(m => `<li>${esc(modelName(m))}${m.includes('/') ? ` <small>${esc(m.split('/').slice(0, -1).join('/'))}</small>` : ''}</li>`).join('')}</ol>${origin(r)}` :
+      `<p>${r.setting === 'roles.coder.models' ? 'Each difficulty below has its own.' : 'None, so it is off.'}</p>`}</div>`;
+}
+function listBlock(r, name, more = '<a class="small" href="#/library">Find more</a>') {
+  const free = (r.options || []).filter(o => !r.items.includes(o));
+  return `<div class="blk"><div class="headrow"><h3>${esc(name)}</h3>${more}</div>
+    ${r.items.map(v => `<span class="chipx" ${r.paths ? `title="${esc(r.paths[v])}"` : ''}>${esc(v)}${r.kind === 'bases' && !r.set ? '&nbsp;' :
+      button('setting', r.setting, '×', '', ` data-without="${esc(v)}" aria-label="Remove ${esc(v)}"`)}</span>`).join('') || (free.length ? '' : '<p class="small">None yet.</p>')}
+    ${free.map(o => button('setting', r.setting, 'Add ' + o, 'pill', ` data-with="${esc(o)}"`)).join('')}${r.items.length ? origin(r) : ''}</div>`;
+}
+const toggle = r => button('setting', r.setting, '', 'sw', ` role="switch" aria-checked="${r.value === 'true'}" aria-label="${esc(label(r.setting)[0])}" data-value="${r.value !== 'true'}"`);
+function rule(r) {
+  const [name, hint] = label(r.setting), text = r.kind === 'model';
+  return `<div class="rule"><div><b>${esc(name)}</b><div class="small">${esc(hint)}</div>${r.set || r.source.includes('_') ? origin(r) : ''}</div>
+    <div>${r.kind === 'flag' ? toggle(r) : r.kind === 'choice' ? `<div class="seg" role="group" aria-label="${esc(name)}">${r.options.map(o =>
+      button('setting', r.setting, {ask: 'Ask me', auto: 'By itself', all: 'Everything', important: 'What matters', stuck: 'Only when stuck'}[o] || o, '', ` data-value="${esc(JSON.stringify(o))}" aria-pressed="${o === r.value}"`)).join('')}</div>` :
+      `<input ${text ? 'type="text"' : `type="number" min="${r.low}" max="${r.high}" step="${r.step || 1}"`} value="${esc(r.value)}" data-now="${esc(r.setting)}" aria-label="${esc(name)}">`}</div></div>`;
+}
+const LOOKS = {soft: 'Soft bar', line: 'Thin line', fade: 'Fading bar', outline: 'Outline', stripes: 'Stripes', glow: 'Slow glow'};
+function looks(r) {                                         // each look as it would be on the timeline
+  const [name, hint] = label(r.setting), kind = r.setting === 'timeline.waiting' ? 'wait' : 'run';
+  return `<div class="rule"><div class="look"><b>${esc(name)}</b><div class="small">${esc(hint)}</div>${r.set ? origin(r) : ''}
+    <div class="looks" role="group" aria-label="${esc(name)}">${r.options.map(o => `<button type="button" data-act="setting" data-id="${esc(r.setting)}" data-value="${esc(JSON.stringify(o))}"
+      aria-pressed="${o === r.value}"><span class="t"><i class="s ${kind} ${esc(o)}"></i><span class="chip edge ${kind === 'wait' && !['line', 'stripes'].includes(o) ? 'on ' + esc(o) : ''}">25 min</span></span><b>${esc(LOOKS[o] || o)}</b></button>`).join('')}</div></div></div>`;
+}
+function agentPanel(at, d) {
+  const row = name => at.rows.find(r => r.setting === name), models = row(crew + '.models'), [name, hint] = label(crew + '.models');
+  const skills = row(crew + '.skills'), docs = row(crew + '.knowledge_bases'), servers = row(crew + '.tools');
+  return `<div class="panel crewp"><div><h2>${esc(name)}</h2><p>${esc(hint)}${crew === 'roles.learner' ? '. You start it yourself with python learn.py' : ''}.</p>
+      ${modelBlock(models, d)}${crew === 'roles.coder' ? `<details ${fold('tiers', at.rows.some(r => r.set && r.setting.includes('.tiers.')))}><summary>Other models for easy, hard or special tasks</summary>${
+        at.rows.filter(r => r.setting.includes('.tiers.')).map(r => modelBlock(r, d, `For ${TIERS[r.setting.split('.')[3]] || `tasks marked ${r.setting.split('.')[3]}`}`)).join('')}</details>` : ''}</div>
+    <div>${skills ? listBlock(skills, 'Skills it always gets') + listBlock(docs, 'Documents it always gets') : ''}${servers && (servers.items.length || servers.options.length) ? listBlock(servers, 'Tool servers it may use', '') : ''}
+      ${crew === 'roles.planner' ? listBlock(row('skills.offer'), 'Skills it may hand to a task') + listBlock(row('knowledge_bases'), 'Documents it may hand to a task') : ''}
+      ${crew === 'roles.coder' ? ['roles.coder.escalate', 'roles.coder.ponytail'].map(row).map(r => `<div class="blk rowx"><div><h3>${esc(label(r.setting)[0])}</h3><p class="small">${esc(label(r.setting)[1])}</p>${r.set ? origin(r) : ''}</div>${toggle(r)}</div>`).join('') : ''}</div></div>`;
+}
+function showSettings(d) {
+  if (!d.settings) return `<main class="page"><p>The settings file has a mistake, shown above. Correct it by hand in .agentops/config.yaml in your home folder; this page then shows it again.</p>${showTools(d)}</main>`;
+  const at = scopeOf(d), row = name => at.rows.find(r => r.setting === name), repos = d.settings.scopes.slice(1);
+  const agents = at.rows.filter(r => r.kind === 'models' && r.setting.split('.').length === 3).map(r => r.setting.slice(0, -7));
+  const own = agents.filter(a => a.startsWith('roles.') && !ROLE[a.slice(6)]), asks = agents.filter(a => a.startsWith('task_types.'));
+  if (!agents.includes(crew)) crew = 'roles.coder';
+  const station = (id, i, all, apart) => {
+    let r = row(id + '.models'); if (!r.items.length && id === 'roles.coder') r = row('roles.coder.tiers.cheap') || r;
+    const count = (what, word) => { const n = row(`${id}.${what}`)?.items.length; return n ? plural(n, word) : ''; };
+    const more = [count('skills', 'skill'), count('knowledge_bases', 'document folder'), scope && at.rows.some(o => o.set && o.setting.startsWith(id + '.')) ? 'set for this repository' : ''].filter(Boolean).join(', ');
+    return `<button type="button" class="st ${apart ? 'apart' : i === all.length - 1 ? 'last' : ''} ${r.items.length ? '' : 'off'}" data-crew="${esc(id)}" aria-pressed="${crew === id}"><i></i><b>${esc(label(id + '.models')[0])}</b>
+      <span title="${esc(r.items.join(', '))}">${r.items.length ? esc(modelName(r.items[0])) + (r.items.length > 1 ? `, then ${r.items.length - 1} more` : '') : 'Off'}</span>${more ? `<small>${esc(more)}</small>` : ''}</button>`;
+  };
+  const rules = ['questions', 'pull_requests', 'unblock_attempts', 'unblock_model'].map(row), limits = at.rows.filter(r => r.setting.startsWith('limits.'));
+  return `<main><div class="strip crewed"><div class="tabs" role="group" aria-label="Settings for">${d.settings.scopes.map(s =>
+        `<button type="button" data-scope="${esc(s.name)}" aria-pressed="${s === at}">${esc(s.name || 'All repositories')}${s.differs ? ' <small>has its own</small>' : ''}</button>`).join('')}</div>
+      <div class="crew">${['roles.planner', 'roles.coder', 'roles.reviewer', ...own, 'roles.final'].map((id, i, all) => station(id, i, all)).join('')}</div>
+      <div class="crew">${[...asks, 'roles.learner'].map((id, i, all) => station(id, i, all, true)).join('')}</div></div>
+    ${agentPanel(at, d)}
+    <div class="page"><h2>When it runs on its own</h2><div class="rules">${rules.map(rule).join('')}</div>
+    ${at.name ? '' : `<h2>Limits</h2><div class="rules">${limits.map(rule).join('')}</div>
+      <h2>Bars on the timeline</h2>${at.rows.filter(r => r.setting.startsWith('timeline.')).map(looks).join('')}
+      <h2>Repositories</h2>${repos.map(s => `<div class="rule"><div><b>${esc(s.name)}</b><div class="small">${esc(s.place[0].value)}</div><div class="small">Tasks in ${esc(s.place[1].value)}</div></div>
+        <div>${button('remove_repo', s.name, 'Remove', '')}</div></div>`).join('')}
+      <div class="find" data-form><label>Name<input data-field="id" data-draft="repo-id" value="${esc(drafts['repo-id'])}" placeholder="shop"></label>
+        <label style="flex-grow:2">Folder<input data-field="value" data-draft="repo-value" value="${esc(drafts['repo-value'])}" placeholder="C:/Users/you/shop"></label>${browse('repo-value')}${button('add_repo', '', 'Add repository', 'main')}</div>${showTools(d)}`}
+    <p class="small">${at.name ? `Only for ${esc(at.name)}: what you don't change here follows the general settings. ` : ''}New tasks use a change right away. Saved in ${esc(d.settings.file)}, with the last 20 versions in the backups folder beside it. Tokens and the commands that start tool servers are only in that file, never on this page.</p></div></main>`;
+}
+let own = null;                                            // tool servers OpenCode and Claude Code have: names only
+const FROM = {opencode: 'OpenCode', 'claude-code': 'Claude Code'};
+async function loadOwn() { const out = await call('own_servers', {}).catch(() => ({})); own = out.ok ? out.message : []; redraw(); }
 function showTools(d) {
-  const list = d.mcp || [], count = list.reduce((n, s) => n + s.tools.length, 0);
-  const rows = list.map(s => s.error
-    ? `<tr><td>${esc(s.name)}</td><td colspan="2">${esc(s.error)}</td></tr>`
-    : s.tools.map(t => `<tr><td>${esc(s.name)}</td><td>${t.allowed ? 'allowed' : 'blocked'}</td>
-      <td>${esc(t.name)} <span class="dim">${esc(t.description)}</span></td></tr>`).join('')).join('');
-  const at = list.map(s => s.at).filter(Boolean).sort().at(-1);
-  return `<main class="page" id="tools"><h2>Tools for investigations</h2>
-    <p class="dim">${plural(list.length, 'server')}, ${plural(count, 'tool')}${list.some(s => s.error) ? ', some not listed' : ''}${at ? ', listed ' + esc(at) : ''}</p>
-    ${rows ? `<div class="scroll"><table><tr><th>Server</th><th>Use</th><th>Tool</th></tr>${rows}</table></div>` : '<p>No MCP servers are registered.</p>'}
-    <h2>Repositories</h2>${d.repos.length ? `<ul>${d.repos.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : '<p>None yet.</p>'}
-    <p class="dim">Both are set in .agentops/config.yaml in your home folder.</p></main>`;
+  const server = s => {
+    const on = s.tools.filter(t => t.allowed).length, mine = !!s.from;
+    const tool = t => `<div class="rule"><div><b>${esc(t.name)}</b><div class="small">${esc(t.description)}</div></div><div>${mine ?
+      button('allow_tool', s.name, '', 'sw', ` role="switch" aria-checked="${t.allowed}" aria-label="Allow ${esc(t.name)}" data-tool="${esc(t.name)}"`) : t.allowed ? 'Allowed' : 'Not allowed'}</div></div>`;
+    return `<div class="rule"><div><b>${esc(s.name)}</b><div class="small">${mine ? `Set up in ${FROM[s.from]}` : 'Set up in the settings file'}. ${
+        s.error.startsWith('not listed yet') ? 'Its tools are not listed yet' : s.error ? esc(s.error[0].toUpperCase() + s.error.slice(1)) : `${on} of ${plural(s.tools.length, 'tool')} allowed`}</div></div>
+      <div>${button('list_tools', s.name, s.tools.length ? 'List tools again' : 'List its tools', '')}${mine ? button('drop_server', s.name, 'Remove', '') : ''}</div></div>
+      ${s.tools.length ? `<details ${fold('tools-' + s.name, mine && !on)}><summary>Tools of ${esc(s.name)}</summary>${mine ? '<p class="small">Allow only tools that read. The name and description come from the server, so they are no proof.</p>' : ''}${s.tools.map(tool).join('')}</details>` : ''}`;
+  };
+  const used = d.mcp || [], free = (own || []).filter(s => !s.used && !used.some(u => u.name === s.name));
+  return `<div id="tools"><h2>Tool servers</h2><p>An investigation can use tools that read, for example from your issue tracker. ${used.length ? 'Choose the servers it gets under Investigation, at the top of this page.' : ''}</p>
+    ${used.map(server).join('') || '<p>None added yet.</p>'}
+    ${free.length ? `<h3>Already on this computer</h3>${free.map(s => `<div class="rule"><div><b>${esc(s.name)}</b><div class="small">Set up in ${FROM[s.source]}${
+      s.kind === 'local' ? '' : '. It runs elsewhere, and such servers can\'t be added here yet'}</div></div><div>${s.kind === 'local' ? button('use_server', s.name, 'Add', '', ` data-source="${esc(s.source)}"`) : ''}</div></div>`).join('')}` : ''}</div>`;
 }
 function newTask(d) {
-  if (!d.repos.length) return '<main class="page"><p>Add a repository under repos: in .agentops/config.yaml in your home folder first.</p></main>';
+  if (!d.repos.length) return '<main class="page"><p>Add a repository first, on the <a href="#/settings">Settings</a> page.</p></main>';
   const was = (key, start = '') => esc(drafts['new-' + key] ?? start);
   const field = (key, label, hint, start) => `<label>${label}<input data-field="${key}" data-draft="new-${key}" value="${was(key, start)}"><small>${hint}</small></label>`;
   const pick = (key, label, values) => `<label>${label}<select data-field="${key}" data-draft="new-${key}">${values.map(v =>
     `<option value="${esc(v)}" ${drafts['new-' + key] === v ? 'selected' : ''}>${esc(key === 'type' ? KINDS[v] || v : v)}</option>`).join('')}</select></label>`;
-  return `<main class="page"><div class="form" data-form>${field('title', 'Title', 'What should be done, in a few words')}
+  const at = d.settings?.scopes.find(s => s.name === (drafts['new-repo'] ?? d.repos[0])), kind = drafts['new-type'] ?? d.types[0], tier = drafts['new-tier'] ?? 'cheap';
+  const uses = name => { const m = at?.rows.find(r => r.setting === name + '.models' || r.setting === name)?.items[0]; return m ? `<small>${esc(modelName(m))}</small>` : ''; };
+  const tiers = at ? at.rows.filter(r => r.setting.includes('.tiers.')).map(r => r.setting.split('.')[3]) : ['free', 'cheap', 'strong'], coding = kind === 'development';
+  const next = coding ? [['The watcher picks it up', '<small>within a minute, if it runs</small>'], ['The coder writes it in a folder of its own', uses('roles.coder.tiers.' + tier)], ['Your checks have to pass', ''],
+    ['The reviewer reads the change', uses('roles.reviewer')], ['The final check decides', uses('roles.final')], [at?.rows.find(r => r.setting === 'pull_requests')?.value === 'auto' ? 'It opens a pull request' : 'You decide about a pull request', '<small>nothing is merged</small>']] :
+    [['The watcher picks it up', '<small>within a minute, if it runs</small>'], ['It reads and writes an answer', uses('task_types.' + kind)], ['The reviewer checks the answer', uses('roles.reviewer')]];
+  return `<main class="two-up"><div class="page"><div class="form" data-form>${field('title', 'Title', 'What should be done, in a few words')}
     <label>Instructions<textarea data-field="body" data-draft="new-body">${was('body')}</textarea></label>
     ${pick('repo', 'Repository', d.repos)}${pick('type', 'Kind of work', d.types)}
     ${field('name', 'File name', 'Letters, digits, _ and -')}
     ${field('allowed', 'Files it may change', 'For coding only, for example dashboard.py, tests/*')}
     ${field('checks', 'Checks', 'For example python -m pytest -q tests | python -m ruff check .')}
-    ${field('tier', 'Model tier', 'free, cheap or strong', 'cheap')}
-    <div>${button('new_task', '', 'Create task', 'main')}</div></div></main>`;
+    <label>Difficulty<select data-field="tier" data-draft="new-tier">${tiers.map(v => `<option value="${esc(v)}" ${v === tier ? 'selected' : ''}>${esc((TIERS[v] || v).replace(' tasks', ''))}</option>`).join('')}</select></label>
+    <div>${button('new_task', '', 'Create task', 'main')}</div></div></div>
+    <aside class="panel"><h2>What happens then</h2><ol class="next">${next.map(([what, who]) => `<li>${what}${who}</li>`).join('')}</ol></aside></main>`;
+}
+
+/* ---- Skills: find them on this computer and hand them out ---- */
+let found = {when: 0, items: [], missing: [], places: []}, asked = 0, useIn = '', only = '', picked = '', scanning = false;
+const texts = {};                                          // what a worker would get, by path
+const same = p => String(p).replaceAll('\\', '/').toLowerCase();
+const scopeIn = (d, name) => d.settings.scopes.find(s => s.name === name) || d.settings.scopes[0];
+function nameIn(i, s) {                                     // what the settings call it: a folder can have another name there
+  const paths = s.rows.find(r => r.setting === 'knowledge_bases').paths;
+  return i.kind === 'skill' ? i.name : Object.keys(paths).find(n => same(paths[n]) === same(i.path));
+}
+const holders = (i, s) => s.rows.filter(r => (r.kind === 'names' ? r.setting.endsWith(i.kind === 'skill' ? '.skills' : '.knowledge_bases') : r.kind === (i.kind === 'skill' ? 'offer' : 'bases')));
+const who = r => r.kind === 'names' ? ROLE[r.setting.split('.')[1]] || KINDS[r.setting.split('.')[1]] || r.setting.split('.')[1] : 'planner may choose it';
+const users = (i, d) => d.settings.scopes.flatMap(s => holders(i, s).filter(r => r.set && r.items.includes(nameIn(i, s))).map(r => who(r) + (s.name ? ` in ${s.name}` : '')));
+function reader(i, d) {
+  const s = scopeIn(d, useIn), name = nameIn(i, s), rows = holders(i, s), offer = rows.find(r => r.kind !== 'names');
+  const give = (r, text) => { const has = r.items.includes(name); return button(has ? 'setting' : 'use_item', has ? r.setting : i.path, text, 'pill',
+    ` aria-pressed="${has}" ${has ? `data-without="${esc(name)}"` : `data-to="${esc(r.kind === 'names' ? r.setting.split('.')[1] : 'offer')}"`}`); };
+  return `<div class="reader"><h2>${esc(i.name)}</h2><p>${esc(i.description) || 'It has no description.'}</p>
+    <div class="blk"><div class="headrow"><h3>Always give it to</h3><label class="small">in <select data-pick="useIn">${d.settings.scopes.map(o =>
+      `<option value="${esc(o.name)}" ${o === s ? 'selected' : ''}>${esc(o.name || 'all repositories')}</option>`).join('')}</select></label></div>
+      ${rows.filter(r => r.kind === 'names').map(r => give(r, who(r))).join('')}</div>
+    <div class="blk"><h3>Or only when a task needs it</h3>${give(offer, 'Let the planner choose it')}</div>
+    <p class="small">It is sent to that agent's model provider with each task.</p>
+    <pre>${i.path in texts ? esc(texts[i.path]) : 'Reading…'}</pre><p class="small">${esc(i.path)}${i.copies > 1 ? `, and ${plural(i.copies - 1, 'more copy').replace('copys', 'copies')}` : ''}</p></div>`;
+}
+function hits(d) {
+  if (scanning) return '<div class="msg"><p>Looking through your folders. This takes a few seconds.</p></div>';
+  if (!found.when) return '<div class="msg"><p>Scan looks through your Claude, Codex and OpenCode skills, their plugins and your repositories. It only reads, and nothing is used until you say so.</p></div>';
+  if (!found.items.length) return '<div class="msg"><p>Nothing fits. Try fewer or other words.</p></div>';
+  return `<div class="split">${found.items.map(i => { const has = users(i, d), on = i.path === picked; return `<button type="button" class="hit" data-peek="${esc(i.path)}" aria-pressed="${on}"><b>${esc(i.name)}</b>
+    <div class="small">${i.kind === 'skill' ? '' : 'Documents in '}${esc(i.source)}</div><div class="two">${esc(i.description) || 'It has no description.'}</div>${has.length ? `<div class="small on">In use: ${esc(has.join(', '))}</div>` : ''}</button>${on ? reader(i, d) : ''}`; }).join('')}</div>`;
+}
+const places = () => !found.when || scanning ? '' : [['', found.places.reduce((n, p) => n + p[1], 0)], ...found.places].map(([name, n]) =>
+  `<button type="button" data-only="${esc(name)}" aria-pressed="${only === name}">${esc(name || 'Everything')} <small>${n}</small></button>`).join('');
+function library(d) {
+  if (!d.settings) return showSettings(d);
+  const folders = d.settings.scopes[0].rows.find(r => r.kind === 'folders');
+  return `<main><div class="strip"><div class="hunt"><label><input type="search" id="words" data-draft="words" value="${esc(drafts.words)}" aria-label="What do you need?" placeholder="What do you need? For example code review"></label>
+      ${button('scan', '', found.when ? 'Scan again' : 'Scan', found.when ? 'b' : 'b main', scanning ? ' disabled' : '')}</div>
+    <div class="tabs" id="places" role="group" aria-label="Where from">${places()}</div></div>
+    <div id="found">${hits(d)}</div>
+    <div class="page"><details ${fold('folders')}><summary>Look in more folders</summary>${folders.items.map(f => `<div class="rule"><span>${esc(f)}${found.missing.includes(f) ? ' <span class="small">is not there</span>' : ''}</span>${
+        button('setting', 'skills.folders', 'Remove', '', ` data-without="${esc(f)}"`)}</div>`).join('')}
+      <div class="find"><label>Folder<input id="folder" data-draft="folder" value="${esc(drafts.folder)}" placeholder="C:/Users/you/notes"></label>${browse('folder')}${button('setting', 'skills.folders', 'Add folder', '', ' data-from="folder"')}</div></details>
+      ${found.when ? `<p class="small">Scanned ${ago(found.when)}.${found.items.length < found.fits ? ` The first ${found.items.length} of ${found.fits} are shown.` : ''}</p>` : ''}</div></main>`;
+}
+function drawFound() {
+  if (!last || !$('found')) return;
+  const box = document.querySelector('.reader'), was = box?.scrollTop, whose = box && picked;
+  $('found').innerHTML = hits(JSON.parse(last)); $('places').innerHTML = places();
+  const scan = document.querySelector('[data-act=scan]');
+  scan.disabled = scanning; scan.textContent = scanning ? 'Scanning…' : found.when ? 'Scan again' : 'Scan'; scan.classList.toggle('main', !found.when);
+  if (whose === picked && document.querySelector('.reader')) document.querySelector('.reader').scrollTop = was;
+}
+async function peek(path) {
+  picked = path; drawFound();
+  if (!path || path in texts) return;
+  const out = await call('read_item', {id: path}).catch(() => ({message: 'The dashboard did not answer.'}));
+  texts[path] = out.ok ? out.message.text : out.message;
+  drawFound();
+}
+let picking = false;                                       // the computer's own folder dialog is open
+const browse = into => home_pc ? `<button type="button" data-browse="${into}"${picking ? ' disabled' : ''}>${picking ? 'Pick it in the window' : 'Browse'}</button>` : '';
+async function pickFolder(into) {
+  picking = true; redraw();
+  try {
+    const out = await call('pick_folder', {value: drafts[into] || ''});
+    if (!out.ok) alert(out.message);
+    else if (out.message.path) {
+      drafts[into] = out.message.path;
+      if (into === 'repo-value') {
+        const found = await call('look_folder', {value: out.message.path});
+        if (!found.ok) alert(found.message[0].toUpperCase() + found.message.slice(1) + '.');
+        else { drafts[into] = found.message.path; drafts['repo-id'] ||= found.message.name; }
+      }
+    }
+  } catch (e) { alert('The dashboard did not answer. Check that it is still running.'); }
+  picking = false; redraw();
+}
+function addQuestion(name, f) {                            // what adding this folder does, said before it happens
+  const out = f.left_out, some = out.slice(0, 6).join(', ') + (out.length > 6 ? ` and ${out.length - 6} more` : '');
+  return [`Add ${name}, in ${f.path}?`, f.inside && 'The folder you chose is part of this project.',
+    f.state !== 'ready' && `It has no git history yet, and agents need one. AgentOps sets it up and saves ${f.files ? plural(f.files, 'file') : 'an empty start'} as the first commit. Your files stay as they are.`,
+    out.length && `Left out of that commit, because they may hold secrets: ${some}.`,
+    f.todo ? `${plural(f.todo, 'task')} marked "todo" in its tasks folder ${f.todo === 1 ? 'starts' : 'start'} right away, and paid models cost money.` :
+      'From then on the watcher starts every task marked "todo" in its tasks folder.'].filter(Boolean).join('\n\n');
+}
+async function call(act, body) {
+  const res = await fetch('/api/' + act, {method: 'POST', headers: {'X-Token': '__TOKEN__'}, body: JSON.stringify(body)});
+  if (res.status === 403) location.reload();
+  return res.json();
+}
+async function look(act = 'search') {                      // typing stays smooth: only the results are drawn again
+  const mine = ++asked;
+  if (act === 'scan') { scanning = true; drawFound(); }
+  try {
+    const out = await call(act, {text: drafts.words || '', value: only});
+    if (!out.ok) alert(out.message);
+    else if (mine === asked) found = out.message;
+  } catch (e) { alert('The dashboard did not answer. Check that it is still running.'); }
+  if (act === 'scan') scanning = false;
+  if (mine !== asked) return;
+  if (only && !found.places.some(p => p[0] === only)) { only = ''; return look(); }
+  // a wide screen has room to show the best one at once
+  const stay = found.items.some(i => i.path === picked), wide = matchMedia('(min-width:861px)').matches;
+  peek(stay ? picked : wide && found.items[0]?.path || '');
 }
 
 /* ---- drawing and acting ---- */
-const VIEWS = {'/tasks': ['All tasks', list], '/spending': ['Spending', money], '/settings': ['Settings', showTools], '/new': ['New task', newTask]};
+const VIEWS = {'/tasks': ['All tasks', list], '/changes': ['Finished changes', changesPage], '/spending': ['Spending', money], '/library': ['Skills and documents', library], '/settings': ['Settings', showSettings], '/new': ['New task', newTask]};
 const where = () => decodeURIComponent(location.hash.slice(1));
+const logOf = at => at in VIEWS || at.startsWith('/') ? '' : at.replace(/^a\//, '');        // the session or agent an address shows
+function find(d, id) {
+  const own = d.tasks.find(t => t.id === id);
+  if (own) return [own, null];
+  for (const t of d.tasks) { const a = t.agents.find(a => a.id === id); if (a) return [t, a]; }
+  return [null, null];
+}
+function page(d, at) {
+  if (at.startsWith('/changes/')) { const id = at.slice(9); return [ready?.find(c => c.id === id)?.title || 'Finished change', () => changePage(id), true]; }
+  if (at.startsWith('a/')) { const id = logOf(at), [t, a] = find(d, id); return [a?.title || t?.title || 'Log', () => agent(id, t, a), true]; }
+  const session = at && d.tasks.find(t => t.id === at || (t.grouped && t.agents.some(a => a.id === at)));
+  if (session) return [session.title, () => full(session), true];
+  if (d.closed.some(c => c.id === at)) return ['This session is closed', () => `<main class="page">${button('reopen', at, 'Reopen', 'main')}</main>`, true];
+  return VIEWS[at] || [headline(d.timeline), home];
+}
 function spot(el) {                                    // finds the focused control again after a redraw
   if (!el || !$('board').contains(el)) return null;
   if (el.matches('summary')) return `details[data-id="${CSS.escape(el.parentElement.dataset.id)}"]>summary`;
@@ -424,19 +977,24 @@ function render(d) {
   const scrolled = {}, focus = spot(document.activeElement);   // a log stays where it was scrolled to; one at the bottom follows new lines
   document.querySelectorAll('pre[data-log]').forEach(p => {
     if (p.scrollHeight - p.scrollTop - p.clientHeight > 4) scrolled[p.dataset.log] = p.scrollTop; });
-  const at = where(), session = at && d.tasks.find(t => t.id && (t.id === at || (t.grouped && t.agents.some(a => a.id === at))));
-  const [title, draw] = session ? [session.title, () => full(session)] : VIEWS[at] || [headline(d.timeline), home];
+  const at = where(), [title, draw, below] = page(d, at);
   const share = d.budget ? d.today / d.budget : 0;
   $('spent').className = share >= 1 ? 'over' : share >= .8 ? 'near' : '';
   $('spent').textContent = `$${d.today.toFixed(2)} spent of $${d.budget.toFixed(2)} today`;
+  $('watcher').className = d.watcher ? '' : 'off';
+  $('watcher').textContent = d.watcher ? 'Watcher running' : 'Watcher stopped';
   $('settings').textContent = d.settings_error || '';
   $('settings').hidden = !d.settings_error;
-  $('head').textContent = title;
-  document.title = (d.timeline.need_count ? `(${d.timeline.need_count}) ` : '') + 'AgentOps';
-  document.querySelectorAll('nav a').forEach(a => a.getAttribute('href') === '#' + (at in VIEWS ? at : session ? '/tasks' : '') ?
+  $('head').textContent = title; $('head').className = title.length > 60 ? 'long' : '';
+  document.title = (d.timeline.questions.length ? `(${d.timeline.questions.length}) ` : '') + 'AgentOps';
+  document.querySelectorAll('nav a').forEach(a => a.getAttribute('href') === '#' + (at in VIEWS ? at : at.startsWith('/changes/') ? '/changes' : below ? '/tasks' : '') ?
     a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-  document.body.style.setProperty('--sync', -(Date.now() % 1000) + 'ms');       // the stripes go on where they were
+  document.body.style.setProperty('--sync', -(Date.now() % 1000) + 'ms');       // the bars go on moving where they were
+  document.body.style.setProperty('--glow', -(Date.now() % 5000) + 'ms');
+  for (const r of d.settings?.scopes[0].rows || []) if (r.setting.startsWith('timeline.')) bars[r.setting.slice(9)] = r.value;
+  const down = document.querySelector('.reader')?.scrollTop;
   $('board').innerHTML = draw(d);
+  if (down && document.querySelector('.reader')) document.querySelector('.reader').scrollTop = down;
   document.querySelectorAll('pre[data-log]').forEach(p => p.scrollTop = scrolled[p.dataset.log] ?? p.scrollHeight);
   if (focus) document.querySelector(focus)?.focus({preventScroll: true});
 }
@@ -444,16 +1002,77 @@ const redraw = () => last && render(JSON.parse(last));
 const ASK = {rerun: 'Run this task again? It edits the same folder and paid models cost money.',
   answer: 'Send this answer and continue the task? The worker goes on in the same folder and paid models cost money.',
   retry: 'Queue this task again? It goes on in the same folder if it has one, and paid models cost money.',
+  change: 'Write a small follow-up task for this? The watcher starts it, and paid models cost money.',
   start: 'Start every task of this plan? The watcher picks them up and paid models cost money.',
   cancel: 'Cancel this task? The watcher will leave it alone.',
-  open_pr: 'Push the branch and open a pull request?',
+  open_pr: 'Push the branch and open a pull request?', change_pr: 'Push the branch and open a pull request?',
+  fit_change: 'Have an agent put both together? It works on a branch of its own, and paid models cost money.',
+  ask_change: 'Write a small follow-up task for this? The watcher starts it, and paid models cost money.',
   fix: 'Start a worker with these notes? It edits the same folder and paid models cost money.',
-  new_task: 'Create this task? The watcher picks it up and paid models cost money.', stop: 'Stop this worker?'};
+  new_task: 'Create this task? The watcher picks it up and paid models cost money.', stop: 'Stop this worker?',
+  use_server: 'Add this tool server? AgentOps starts its program on this computer to ask which tools it has. None is allowed until you say so.',
+  list_tools: 'Start the program of this server on this computer, to ask which tools it has?',
+  drop_server: 'Take this tool server out of AgentOps? It stays set up where it is.',
+  remove_repo: 'Take this repository and its own settings out? Its folder and files stay as they are.'};
+function undoOf({id, repo}) {                               // puts a setting back as it was before this press
+  const r = JSON.parse(last).settings.scopes.find(s => s.name === repo)?.rows.find(r => r.setting === id);
+  if (!r || ['offer', 'bases'].includes(r.kind)) return null;
+  const was = !r.set ? null : r.items || (r.kind === 'flag' ? r.value === 'true' : r.kind === 'number' ? Number(r.value) : r.value);
+  return () => send({dataset: {act: 'setting', id, repo, value: JSON.stringify(was)}});
+}
+const AUTO = 'Let AgentOps push branches and open pull requests by itself? Nothing is merged.';
+function fieldOf(b, body) {                                // what a Save, Add, Remove or "Use the general setting" button sends
+  const {id} = b.dataset, d = JSON.parse(last), at = where() !== '/library' ? scopeOf(d) : scopeIn(d, id === 'skills.folders' ? '' : useIn);
+  const r = at.rows.find(r => r.setting === id), typed = drafts['set-' + id];
+  body.repo = b.dataset.repo ?? at.name;
+  // a list is saved as a whole, so it must be the list you saw; one value replaces only itself
+  const whole = b.dataset.value === undefined || Array.isArray(JSON.parse(b.dataset.value));
+  if (whole && !b.dataset.reset) body.stamp = b.dataset.kindOf ? stamp : d.settings.stamp;
+  if (b.dataset.value !== undefined) {
+    body.value = JSON.parse(b.dataset.value);
+    return body.value !== 'auto' || confirm(AUTO);
+  }
+  if (b.dataset.reset) return body.value = null, true;
+  if (b.dataset.without) return body.value = r.items.filter(v => v !== b.dataset.without), true;
+  if (b.dataset.with) return body.value = [...r.items, b.dataset.with], true;
+  if (b.dataset.from) return body.value = [...r.items, (drafts[b.dataset.from] || '').trim()], true;
+  return body.value = (typed ?? r.items.join('\n')).split('\n').map(m => m.trim()).filter(Boolean), true;
+}
+let toastTimer;
+function toast(text, undo) {
+  $('toast').innerHTML = `<span>${esc(text)}</span>${undo ? '<button type="button">Undo</button>' : ''}`;
+  $('toast').hidden = false;
+  if (undo) $('toast').querySelector('button').onclick = () => { $('toast').hidden = true; undo(); };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').hidden = true, 7000);
+}
 async function send(b) {
   const {act, id} = b.dataset, body = {id};
+  if (act === 'scan') return look('scan');
+  if (act === 'setting' && !fieldOf(b, body)) return;
+  const undoSetting = act === 'setting' && undoOf(body);
+  if (act === 'use_item') Object.assign(body, {value: b.dataset.to, repo: useIn, stamp: JSON.parse(last).settings.stamp});
+  if (act === 'use_server') body.value = b.dataset.source;
+  if (act === 'allow_tool') body.value = b.dataset.tool;
+  if (['remove_repo', 'use_server', 'drop_server', 'allow_tool'].includes(act)) body.stamp = JSON.parse(last).settings.stamp;
+  if (act === 'add_repo') {
+    b.closest('[data-form]').querySelectorAll('[data-field]').forEach(el => body[el.dataset.field] = el.value.trim());
+    if (!body.value) return alert('Give the folder of the repository.');
+    const found = await call('look_folder', {value: body.value}).catch(() => ({message: 'the dashboard did not answer'}));
+    if (!found.ok) return alert(found.message[0].toUpperCase() + found.message.slice(1) + '.');
+    if (found.message.known) return alert(`That folder is already here, as ${found.message.known}.`);
+    Object.assign(body, {id: body.id || found.message.name, value: found.message.path, setup: found.message.state !== 'ready', stamp: JSON.parse(last).settings.stamp});
+    if (!confirm(addQuestion(body.id, found.message))) return;
+  }
   if (act === 'answer') {
     body.text = (b.dataset.text || drafts[id] || '').trim();
     if (!body.text) return alert('Write an answer first.');
+  } else if (act === 'change') {
+    body.text = (drafts['change-' + id] || '').trim();
+    if (!body.text) return alert('Write what it should be first.');
+  } else if (act === 'ask_change') {
+    body.text = (drafts['ask-' + id] || '').trim();
+    if (!body.text) return alert('Write what should be different first.');
   } else if (act === 'fix') {
     body.notes = (drafts['fix-' + id] || '').trim();
     if (!body.notes) return alert('Write the notes first.');
@@ -461,17 +1080,34 @@ async function send(b) {
     b.closest('[data-form]').querySelectorAll('[data-field]').forEach(el => body[el.dataset.field] = el.value.trim());
     if (!body.name || !body.title || (body.type === 'development' && !body.allowed)) return alert('Give the task a title, a file name and the files it may change.');
   }
-  if (!confirm(b.dataset.text ? `Answer "${b.dataset.text}"? The worker goes on with it and paid models cost money.` : ASK[act])) return;
+  if (act === 'merge_change') body.value = b.dataset.into;
+  const sure = act === 'merge_change' ? `Merge this into ${b.dataset.into} on this computer? Nothing is pushed.` : b.dataset.text ? `Answer "${b.dataset.text}"? The worker goes on with it and paid models cost money.` :
+    act === 'retry' && id.includes(',') ? `Queue these ${id.split(',').length} tasks again? They go on in the same folders, and paid models cost money.` : ASK[act];
+  if (sure && !confirm(sure)) return;
   b.disabled = true;
   try {
     const res = await fetch('/api/' + act, {method: 'POST', headers: {'X-Token': '__TOKEN__'}, body: JSON.stringify(body)});
     if (res.status === 403) return location.reload();      // the board restarted and has a new token
     const out = await res.json();
-    if (!out.ok) return alert(out.message);
+    if (!out.ok) { alert(out.message); return act === 'setting' && !editing ? redraw() : undefined; }
+    if (act === 'close') {
+      const undo = () => send({dataset: {act: 'reopen', id}});
+      toast(b.dataset.many ? `${b.dataset.many} sessions closed.` : 'Session closed.', undo);
+      if (id.split(',').includes(where())) location.hash = '#/tasks';
+    }
+    if (act === 'setting') { delete drafts['set-' + id]; if (b.dataset.from) delete drafts[b.dataset.from]; editing = null; toast('Saved.', undoSetting); }
+    if (act === 'add_repo') { delete drafts['repo-id']; delete drafts['repo-value']; }
+    if (['add_repo', 'remove_repo', 'use_item', 'use_server', 'drop_server', 'list_tools'].includes(act)) toast(out.message[0].toUpperCase() + out.message.slice(1) + '.');
+    if (['merge_change', 'aside', 'ask_change', 'fit_change', 'change_pr'].includes(act)) {
+      if (act === 'ask_change') delete drafts['ask-' + id];
+      if (act !== 'aside') { toast(act === 'merge_change' ? out.message[0].toUpperCase() + out.message.slice(1) + '.' : act === 'fit_change' ? 'Queued. The result shows here when it is checked.' : act === 'ask_change' ? 'Queued as a small task that starts from this change.' : 'Pull request opened.'); location.hash = '#/changes'; }
+      await loadChanges();
+    }
     if (act === 'answer') delete drafts[id];
+    if (act === 'change') { delete drafts['change-' + id]; toast('Queued as a small task of its own.'); }
     if (act === 'fix') delete drafts['fix-' + id];
     if (act === 'new_task') { Object.keys(drafts).filter(n => n.startsWith('new-')).forEach(n => delete drafts[n]); location.hash = '#/tasks'; }
-    document.activeElement?.blur();                        // a phone keeps the text box focused, which holds back redraws
+    if (!document.activeElement?.dataset.now || document.activeElement.dataset.now === id) document.activeElement?.blur();      // a phone keeps the text box focused, which holds back redraws
     tick();
   } catch (e) { alert('The dashboard did not answer. Check that it is still running.'); } finally { b.disabled = false; }
 }
@@ -480,7 +1116,26 @@ document.addEventListener('click', async ev => {
   if (!b) return;
   const data = b.dataset;
   if (data.act) return send(b);
-  if (data.period) period = data.period;
+  if (data.browse) return pickFolder(data.browse);
+  if ('later' in data) {
+    const all = JSON.parse(last).timeline.questions;
+    current = all[(all.findIndex(q => q.hide === current) + 1) % all.length].hide;
+    return redraw();
+  }
+  if ('edit' in data) {
+    if (editing) delete drafts['set-' + editing];
+    editing = data.edit || null; stamp = JSON.parse(last).settings.stamp;
+    redraw();
+    return document.querySelector('.edit textarea')?.focus();
+  }
+  if (data.model) {
+    const box = document.querySelector(`[data-draft="${CSS.escape(data.into)}"]`);
+    drafts[data.into] = (box.value.trim() + '\n' + data.model).trim();
+  } else if ('scope' in data) { scope = data.scope; if (editing) delete drafts['set-' + editing]; editing = null; }
+  else if (data.crew) { crew = data.crew; if (editing) delete drafts['set-' + editing]; editing = null; }
+  else if ('only' in data) { only = data.only; return look(); }
+  else if (data.peek) return peek(data.peek === picked && !matchMedia('(min-width:861px)').matches ? '' : data.peek);
+  else if (data.period) period = data.period;
   else if ('tag' in data) { filter = data.tag || null; if (!filter) kindFilter = null; }
   else if (data.kind) kindFilter = kindFilter === data.kind ? null : data.kind;
   else if (data.copy) return navigator.clipboard.writeText(data.copy);
@@ -489,7 +1144,19 @@ document.addEventListener('click', async ev => {
   if ('tag' in data || data.kind) location.hash = '#/tasks';
   redraw();
 });
-document.addEventListener('input', ev => { if (ev.target.dataset.draft) drafts[ev.target.dataset.draft] = ev.target.value; });
+let typing = 0;
+document.addEventListener('input', ev => {
+  if (ev.target.dataset.draft) drafts[ev.target.dataset.draft] = ev.target.value;
+  if (ev.target.id === 'words') { clearTimeout(typing); typing = setTimeout(look, 200); }
+});
+document.addEventListener('change', ev => {
+  const {now, pick, draft} = ev.target.dataset;
+  if (now) return ev.target.value.trim() ? send({dataset: {act: 'setting', id: now, value: JSON.stringify(ev.target.type === 'number' ? Number(ev.target.value) : ev.target.value.trim())}}) : redraw();
+  if (pick === 'useIn') useIn = ev.target.value;
+  else if (!draft?.startsWith('new-') || ev.target.localName !== 'select') return;
+  ev.target.blur();
+  redraw();
+});
 document.addEventListener('toggle', ev => {
   const {id, start} = ev.target.dataset;
   if (!id || isOpen(id, !!start) === ev.target.open) return;
@@ -502,29 +1169,37 @@ for (const name of ['pointerup', 'pointercancel']) document.addEventListener(nam
 async function fetchLog(id) {
   logs[id] = await (await fetch('/api/log?id=' + encodeURIComponent(id))).json();
 }
-let drawn = '', timer = 0, asking = false;
+let drawn = '', timer = 0, asking = false, again = false;
 async function tick() {
-  if (asking) return;
+  if (asking) return again = true;                         // what is being fetched may be from before the save
   asking = true;
   clearTimeout(timer);
   try {
     const text = await (await fetch('/api/state')).text(), at = where();
-    await Promise.all([...shown.values(), ...(at && !(at in VIEWS) ? [at] : [])].map(fetchLog));
+    await Promise.all([...shown.values(), ...(logOf(at) ? [logOf(at)] : [])].map(fetchLog));
     const now = text + JSON.stringify(logs);
+    last = text;
     // no redraw while an answer or a task is being typed
-    if (now !== drawn && !pressed && !document.activeElement?.matches('textarea, input, select')) { drawn = now; last = text; render(JSON.parse(text)); }
+    if (now !== drawn && !pressed && !document.activeElement?.matches('textarea, input, select')) { drawn = now; render(JSON.parse(text)); }
   } catch (e) { $('head').textContent = 'The dashboard is not answering'; drawn = ''; }
   asking = false;
-  timer = setTimeout(tick, document.hidden ? 30000 : 2000);
+  timer = setTimeout(tick, again ? 0 : document.hidden ? 30000 : 2000);
+  again = false;
 }
 document.addEventListener('visibilitychange', () => document.hidden || tick());
 addEventListener('hashchange', async () => {
   const at = where();
   document.activeElement?.blur();
-  if (at && !(at in VIEWS)) await fetchLog(at).catch(() => {});
+  if (logOf(at)) await fetchLog(logOf(at)).catch(() => {});
+  if (at === '/library' && !found.when) await look();
+  if (at.startsWith('/changes')) loadChanges();
+  if (at === '/settings') loadOwn();
   redraw();
   scrollTo(0, 0);
 });
+if (where() === '/library') look();
+if (where().startsWith('/changes')) loadChanges();
+if (where() === '/settings') loadOwn();
 tick();
 </script>
 </html>
