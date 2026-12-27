@@ -1,7 +1,7 @@
 # Production roadmap: progress
 
 For the next session. The step names (1A, 3C, ...) are those of the implementation checklist in `docs/production-roadmap.md`, which
-may not be committed. Done so far: the seven safety fixes, one commit each, on branch `safety-fixes`, not merged or pushed.
+is not in this repository yet. Done so far: the seven safety fixes, one commit each.
 
 | Step | State | What was done, and what is left |
 |---|---|---|
