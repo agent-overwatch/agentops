@@ -453,3 +453,70 @@ repos:
     text = json.dumps(out)
     for secret in ("secret-ado-token", "secret-mcp-key", "secret-tools-key"):
         assert secret not in text
+
+
+COPILOT_ONLY = """providers: [github-copilot]
+roles:
+  coder: {harness: opencode, models: [github-copilot/claude-haiku-5.5, github-copilot/gpt-6-luna]}
+  reviewer: {harness: opencode, models: [github-copilot/gpt-6-luna]}
+  final: {harness: opencode, models: [github-copilot/gpt-6.2-sol]}
+"""
+
+
+def test_providers_leaves_no_other_model_to_choose(tmp_path, monkeypatch):
+    cfg = load(tmp_path, monkeypatch, COPILOT_ONLY)
+    assert {config.provider_of(m) for _, m, _ in config.reachable(cfg)} == {"github-copilot"}
+    assert "b-glm" not in cfg["tiers"] and "local" not in cfg["tiers"] and cfg["tiers"]["strong"]
+    assert cfg["helper_model"] == "github-copilot/gpt-6-luna"
+
+
+@pytest.mark.parametrize("more, said", [
+    ("  planner: {models: [openrouter/z-ai/glm-5.4]}\n", "roles.planner.models (openrouter/z-ai/glm-5.4)"),
+    ("  learner: {models: [ollama/qwen3]}\n", "roles.learner.models (ollama/qwen3)"),
+    ("  security: {kind: review, instructions: x, models: ['claude-code:opus']}\n", "roles.security.models (claude-code:opus)"),
+    ("unblock_model: codex:gpt-6.2\n", "unblock_model (codex:gpt-6.2)"),
+    ("task_types: {support: {models: [openrouter/a/b]}}\n", "task_types.support.models (openrouter/a/b)"),
+])
+def test_a_model_from_elsewhere_is_refused_by_name(tmp_path, monkeypatch, more, said):
+    with pytest.raises(ValueError) as wrong:
+        load(tmp_path, monkeypatch, COPILOT_ONLY + more)
+    assert said in str(wrong.value) and "github-copilot" in str(wrong.value)
+
+
+def test_a_tier_the_user_names_is_refused_not_dropped(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="roles.coder.tiers.hard"):
+        load(tmp_path, monkeypatch, COPILOT_ONLY.replace("gpt-6-luna]}\n  rev", "gpt-6-luna], tiers: {hard: [openrouter/a/b]}}\n  rev"))
+
+
+def test_a_role_left_on_its_built_in_model_has_to_be_set(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match=r"roles\.final\.models \(claude-code:opus\)"):
+        load(tmp_path, monkeypatch, "providers: [openrouter]\n")
+
+
+def test_a_switched_off_diagnosis_needs_no_model(tmp_path, monkeypatch):
+    cfg = load(tmp_path, monkeypatch, COPILOT_ONLY + "unblock_attempts: 0\nunblock_model: sonnet\n")
+    assert not [s for s, _, _ in config.reachable(cfg) if s == "unblock_model"]
+
+
+def test_a_project_can_narrow_the_providers_but_not_widen_them(tmp_path, monkeypatch):
+    shop = "repos:\n  shop:\n    path: C:/shop\n    settings: {providers: [%s]}\n"
+    text = COPILOT_ONLY.replace("[github-copilot]", "[github-copilot, openrouter]", 1)
+    load(tmp_path, monkeypatch, text + shop % "github-copilot")
+    assert "b-glm" in config.load("")["tiers"] and "b-glm" not in config.load("shop")["tiers"]
+    load(tmp_path, monkeypatch, COPILOT_ONLY + shop % "openrouter")
+    with pytest.raises(ValueError, match="shop.*openrouter"):
+        config.load("shop")
+
+
+@pytest.mark.parametrize("text", ["providers: openrouter\n", "providers: []\n", "providers: ['a b']\n", "providers: [a/b]\n"])
+def test_providers_must_be_names(tmp_path, monkeypatch, text):
+    with pytest.raises(ValueError, match="providers"):
+        load(tmp_path, monkeypatch, text)
+
+
+def test_a_model_outside_the_providers_does_not_start(tmp_path, monkeypatch):
+    cfg = load(tmp_path, monkeypatch, COPILOT_ONLY)
+    config.check_provider(cfg, "github-copilot/anything")
+    with pytest.raises(RuntimeError, match="openrouter"):
+        config.check_provider(cfg, "openrouter/z-ai/glm-5.4")
+    config.check_provider(config.load("", text=""), "openrouter/z-ai/glm-5.4")          # no list: everything may run

@@ -356,6 +356,13 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict, base=N
         task = load_task(task_path)
         before, answers = _settled(slug, task_path)
         tier = tier or task["tier"]
+        if tier not in cfg["tiers"]:             # said now: a worker would only fail on it, twice
+            raise _Blocked(f"task: no tier named {tier} in the settings: one of {', '.join(t for t in cfg['tiers'] if t != 'review')}")
+        if final_model:
+            try:
+                config.check_provider(cfg, config.with_harness(final_model, cfg["final"]["harness"]))
+            except RuntimeError as exc:
+                raise _Blocked(f"task: {exc}") from None
         join = task["type"] == "join"
         if join and not (task["after"] and task["allowed"]):
             raise _Blocked("task: a join task needs `after` (the tasks to put together) and `allowed`")
@@ -621,6 +628,7 @@ def read_model(folder, name, prompt, role, task=None, log=None):
     global USAGE_ROLE
     runner, model = config.split_model(name)
     if runner != "opencode":
+        config.check_provider(config.load(), name)
         return (_claude if runner == "claude-code" else _codex)(folder, model, prompt, role, task, log)
     os.makedirs(os.path.join(folder, ".agentops"), exist_ok=True)
     previous, USAGE_ROLE = USAGE_ROLE, role
@@ -640,11 +648,6 @@ def first_answer(folder, names, prompt, role, task=None, log=None):
             error = exc
             print(f"{role}: {name} failed: {exc}", file=sys.stderr)
     raise RuntimeError(str(error))
-
-
-def _with_harness(name, runner):
-    """A model name typed without its harness belongs to the role's own."""
-    return name if runner == "opencode" or config.split_model(name)[0] != "opencode" else f"{runner}:{name}"
 
 
 def unblock_call(worktree, model, prompt):
@@ -667,17 +670,20 @@ def real_verdict(worktree, task, model, base=None):
     cfg = config.load()
     extra = extras.combine(cfg["extras"]["final"], task, cfg["knowledge_bases"])
     prompt = VERDICT_PROMPT + decisions.RULES[cfg["questions"]] + extras.prompt_text(extra, worktree)
-    names = [_with_harness(model, cfg["final"]["harness"])] if model else cfg["final_models"]
+    names = [config.with_harness(model, cfg["final"]["harness"])] if model else cfg["final_models"]
     return first_answer(worktree, names, prompt, "final", (task or {}).get("path"))
 
 
 def opencode_verdict(worktree, model, text=VERDICT_PROMPT, log=None, mcp=None, allowed=()):
     """The same final review through OpenCode, allowed to read the worktree and nothing else."""
+    cfg = config.load()
+    config.check_provider(cfg, model)
     rules = {"*": "deny", "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny"},
              "glob": "allow", "grep": "allow", "list": "allow"}
     rules.update({name: "allow" for name in allowed})    # after "*": the last match wins
     with open(os.path.join(worktree, "opencode.json"), "w", encoding="utf-8") as f:
-        json.dump({"share": "disabled", "autoupdate": False, "small_model": model, "permission": rules}, f)
+        json.dump({"share": "disabled", "autoupdate": False, "small_model": model, "permission": rules,
+                   **config.opencode_limits(cfg)}, f)
     prompt = os.path.join(worktree, ".agentops", "verdict-prompt.md")
     with open(prompt, "w", encoding="utf-8") as f:
         f.write(text)
@@ -1024,7 +1030,7 @@ def _unblock(path, repo, reason, report_path, spawn, children):
                                       diff=_unblock_diff(worktree, base), base=base)
     try:
         with usage.counting(os.path.abspath(path), task["from"]):
-            answer = unblock_call(worktree, _with_harness(cfg["unblock_model"], cfg["final"]["harness"]), prompt) or ""
+            answer = unblock_call(worktree, config.with_harness(cfg["unblock_model"], cfg["final"]["harness"]), prompt) or ""
         decision = _parse_unblock(answer)
     except Exception as exc:                      # noqa: BLE001 - a failed diagnosis is a give_up for the user
         answer = f"(diagnosis call failed: {exc})"

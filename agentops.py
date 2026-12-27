@@ -46,8 +46,11 @@ def minimal_config(provider, repos):
     so the comments stay."""
     coder, reviewer, harness, final, _ = PROVIDERS[provider]
     worker = "claude-code" if provider == "claude" else "opencode"
-    lines = ["# AgentOps settings. Everything left out keeps its built-in value; docs/configuration.md lists the rest.",
-             "roles:",
+    lines = ["# AgentOps settings. Everything left out keeps its built-in value; docs/configuration.md lists the rest."]
+    if provider != "openrouter":                 # that one is made for two
+        lines += [f"providers: [{config.provider_of(config.with_harness(final, harness))}]"
+                  "    # no model of anyone else ever starts"]
+    lines += ["roles:",
              f"  coder: {{harness: {worker}, models: [{', '.join(coder)}]}}",
              f"  reviewer: {{harness: {worker}, models: [{', '.join(reviewer)}]}}",
              f"  final: {{harness: {harness}, models: [{final}]}}",

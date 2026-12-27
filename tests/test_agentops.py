@@ -47,9 +47,15 @@ def test_each_provider_config_loads(machine, provider):
 def test_copilot_config_is_copilot_only(machine):
     assert agentops.init("copilot", {}) == 0
     cfg = config.load()
-    assert all(m.startswith("github-copilot/") for m in install.used_models(cfg))
+    assert {config.provider_of(m) for _, m, _ in config.reachable(cfg)} == {"github-copilot"}
     assert cfg["final"]["harness"] == "opencode"
     assert install.problems(copilot=True) == []
+
+
+@pytest.mark.parametrize("provider, only", [("claude", "claude-code"), ("local", "ollama")])
+def test_a_setup_with_one_provider_keeps_to_it(machine, provider, only):
+    assert agentops.init(provider, {}) == 0
+    assert {config.provider_of(m) for _, m, _ in config.reachable(config.load())} == {only}
 
 
 def test_no_repos_still_loads(machine):

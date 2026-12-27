@@ -1479,3 +1479,16 @@ def test_the_watcher_follows_the_settings_while_it_runs(tmp_path, monkeypatch, c
     assert capsys.readouterr().err.count("line 3 is wrong") == 1
     with pytest.raises(ValueError):
         loop.follow_settings(None, set())                                            # at the start it still says so and stops
+
+
+@pytest.mark.parametrize("tier, final", [("b-gone", None), (None, "openrouter/z-ai/glm-5.4")])
+def test_a_model_the_settings_leave_out_stops_the_task_before_anything_starts(env, monkeypatch, tier, final):
+    path = env["tmp"] / "only.yaml"
+    path.write_text("providers: [github-copilot]\nroles:\n" + "".join(
+        f"  {r}: {{harness: opencode, models: [github-copilot/m]}}\n" for r in ("coder", "reviewer", "final")), encoding="utf-8")
+    monkeypatch.setattr(config, "PATH", str(path))
+    rec = calls()
+    status, message = loop.run_loop(env["repo"], env["task"], tier, final, worker_ok(rec),
+                                    review_text(rec, "NO FINDINGS"), verdict_text(rec, "VERDICT: PASS"))
+    assert status == "blocked" and message.startswith("task: ") and (tier or "allows only") in message
+    assert rec == calls() and not worktree(env).exists()

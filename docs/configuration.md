@@ -50,6 +50,17 @@ What each harness allows:
 - Codex support is built from its documentation and tested with sample output, not yet with a real sign-in.
 - GitHub Copilot models run through OpenCode and need a Copilot licence on the account signed in there.
 
+**Keeping your code with one provider.** `providers` lists the only ones that may get it, by the part of a model's name before
+the first `/`, or `claude-code` or `codex`:
+
+```yaml
+providers: [github-copilot]
+```
+Built-in models of anyone else are then gone from the choices, a setting that names one is refused, and AgentOps checks
+again right before each model starts. OpenCode gets the same list. Without `providers`, a task can still ask for any tier in
+`models.json`. `init` writes it for Copilot, Claude Code and local models; `python agentops.py doctor --copilot` says what an older
+settings file still lets through. It says who AgentOps sends to, not which company runs the model behind that provider.
+
 `python setup_opencode.py` adds an `agentops` agent and a plugin to OpenCode, so OpenCode can be the one you talk to;
 `--remove` takes them out.
 
@@ -63,7 +74,7 @@ repos:
       pull_requests: auto
       roles: {coder: {models: [github-copilot/gpt-6-luna]}}
 ```
-Can hold `roles`, `task_types`, `pull_requests`, `questions`, `unblock_attempts`, `unblock_model`, `skills` and `knowledge_bases`. A list replaces the general one.
+Can hold `providers` (only to leave some out), `roles`, `task_types`, `pull_requests`, `questions`, `unblock_attempts`, `unblock_model`, `skills` and `knowledge_bases`. A list replaces the general one.
 The watcher reads this list again at every scan, so a repository you add or remove counts without a restart.
 
 ## Limits

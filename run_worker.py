@@ -57,6 +57,7 @@ def prepare(worktree, task, notes, extra):
     cfg = json.load(open(cfg_path, encoding="utf-8"))
     if MODELS["helper_model"]:
         cfg["small_model"] = MODELS["helper_model"]
+    cfg.update(config.opencode_limits(MODELS))
     if extra["tools"]:
         cfg["mcp"] = extra["tools"]
     if extra["skills"]:          # the listed ones are in the prompt: no others
@@ -84,6 +85,7 @@ def prepare(worktree, task, notes, extra):
 
 def run_model(model, worktree, prompt, log_path, timeout, stall, meta):
     """Returns (status, summary) with status 'done', 'stalled', 'error' or 'timeout'."""
+    config.check_provider(MODELS, model)
     # The full prompt goes in a file: on Windows the command runs through cmd.exe, which cuts an argument at the
     # first line break, so the message itself must be a single line.
     prompt_file = os.path.join(worktree, ".agentops", "prompt.md")

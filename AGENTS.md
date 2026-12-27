@@ -36,7 +36,8 @@ docs/configuration.md, "MCP tools for investigation", shows the settings format.
 - Signing in: `opencode auth login`, `gh auth login`, `az login`. Do not enter passwords or approve codes for them.
 - Tokens: the user types an Azure DevOps token into `~/.agentops/config.yaml` themselves. Do not read, print or copy it. The same goes for MCP server tokens.
 - Do not replace an existing `~/.agentops/config.yaml`, and do not turn on `pull_requests: auto` unless asked.
-- With Copilot only, do not add models from other providers: their prompts include the user's code and documents.
+- With Copilot only, do not add models from other providers: their prompts include the user's code and documents. Keep the
+  `providers: [github-copilot]` line, which refuses them. `doctor --copilot` asks for it in an older settings file.
 
 ## Working on this code
 

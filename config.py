@@ -25,9 +25,10 @@ TASK_TYPES = {                   # besides "development", which is loop.py. The 
 HARNESSES = ("opencode", "claude-code", "codex")      # what can run a model; see harness.py
 ROLES = {"coder": "opencode", "reviewer": "opencode", "final": "claude-code", "planner": "opencode",
          "learner": "opencode"}                       # name: harness when the settings do not say
+ORDINARY = ("free", "cheap", "strong", "review")      # the tiers a task gets without naming a special one
 PROJECT = "AGENTOPS_PROJECT"                          # the repos: name whose own settings apply, set by use()
 KNOWN = {
-    "": ("roles", "pull_requests", "questions", "unblock_attempts", "unblock_model", "azure_devops", "knowledge_bases",
+    "": ("providers", "roles", "pull_requests", "questions", "unblock_attempts", "unblock_model", "azure_devops", "knowledge_bases",
          "mcp_servers", "repos", "task_types", "limits", "skills", "timeline"),
     "timeline": ("waiting", "running"),
     "skills": ("offer", "folders"),
@@ -38,8 +39,8 @@ KNOWN = {
                "stall_seconds"),
     "azure_devops": ("token",),
 }
-PER_PROJECT = ("roles", "task_types", "pull_requests", "questions", "unblock_attempts", "unblock_model", "skills",
-               "knowledge_bases")                      # what repos.<name>.settings can hold
+PER_PROJECT = ("providers", "roles", "task_types", "pull_requests", "questions", "unblock_attempts", "unblock_model",
+               "skills", "knowledge_bases")                      # what repos.<name>.settings can hold
 LOOKS = {                                              # how the dashboard draws time that passes; the first is the default
     "waiting": ("soft", "line", "fade", "outline", "stripes"), "running": ("glow", "stripes")}
 NUMBERS = {                                            # limits: default, lowest, highest
@@ -50,6 +51,45 @@ def split_model(name):
     """(harness, model) from a model name; "claude-code:opus" names its harness, anything else is OpenCode's."""
     harness, _, model = name.partition(":")
     return (harness, model) if model and harness in HARNESSES else ("opencode", name)
+
+
+def with_harness(name, runner):
+    """A model name typed without its harness belongs to the role's own."""
+    return name if runner == "opencode" or split_model(name)[0] != "opencode" else f"{runner}:{name}"
+
+
+def provider_of(name):
+    """Who gets what a model is sent: OpenCode's provider, such as github-copilot, or the program with a sign-in of its own."""
+    runner, model = split_model(name)
+    return model.split("/", 1)[0] if runner == "opencode" else runner
+
+
+def reachable(cfg):
+    """(setting, model, needed) for every model a task can reach. `needed` is False for one that runs only when a task asks
+    for its tier by name, so nothing has to be installed for it."""
+    out = [("roles.reviewer.models" if tier == "review" else f"roles.coder.tiers.{tier}", m, tier in ORDINARY)
+           for tier, models in cfg["tiers"].items() for m in models]
+    out += [("roles.coder.models (OpenCode's small jobs)", cfg["helper_model"], True)] * bool(cfg["helper_model"])
+    out += [(f"roles.{role}.models", m, True) for role, models in (("final", cfg["final_models"]), ("planner", cfg["planner"]))
+            for m in models]
+    out += [("roles.learner.models", cfg["learner"], True)] * bool(cfg["learner"])
+    if cfg["unblock_attempts"]:
+        out.append(("unblock_model", with_harness(cfg["unblock_model"], cfg["final"]["harness"]), True))
+    out += [(f"{part}.{name}.models", m, True) for part, given in (("roles", cfg["reviewers"]), ("task_types", cfg["task_types"]))
+            for name, one in given.items() for m in one["models"]]
+    return list(dict.fromkeys(out))
+
+
+def check_provider(cfg, name):
+    """Raises RuntimeError for a model that `providers` leaves out. Asked right before each model starts."""
+    if cfg.get("providers") and provider_of(name) not in cfg["providers"]:
+        raise RuntimeError(f"{name} is not started: providers in the settings allows only {', '.join(cfg['providers'])}")
+
+
+def opencode_limits(cfg):
+    """The same limit in OpenCode's own settings, for what it starts by itself."""
+    names = [p for p in cfg.get("providers") or [] if p not in HARNESSES]
+    return {"enabled_providers": names} if names else {}
 
 
 def _models(where, value, harness="opencode"):
@@ -211,6 +251,29 @@ def _unblock(user, cfg):
     cfg["unblock_model"] = model.strip()
 
 
+def _providers(where, value):
+    if not isinstance(value, list) or not value or not all(isinstance(p, str) and re.fullmatch(r"[\w.-]+", p) for p in value):
+        raise ValueError(f"{PATH}: {where} must be a list of names, such as [github-copilot]")
+    return value
+
+
+def _keep_to_providers(user, cfg):
+    """Takes the built-in models that `providers` leaves out away, and refuses a role that has only such a model."""
+    only = cfg["providers"] = _providers("providers", user["providers"]) if "providers" in user else []
+    if not only:
+        return
+    named = _mapping("roles.coder.tiers", _mapping("roles.coder", (user.get("roles") or {}).get("coder")).get("tiers"))
+    for tier in [t for t in cfg["tiers"] if t not in ORDINARY and t not in named]:
+        cfg["tiers"][tier] = [m for m in cfg["tiers"][tier] if provider_of(m) in only]
+        if not cfg["tiers"][tier]:
+            del cfg["tiers"][tier]
+    if cfg["helper_model"] and provider_of(cfg["helper_model"]) not in only:
+        cfg["helper_model"] = next((m for m in reversed(cfg["tiers"]["cheap"]) if split_model(m)[0] == "opencode"), "")
+    wrong = [f"{setting} ({m})" for setting, m, _ in reachable(cfg) if provider_of(m) not in only]
+    if wrong:
+        raise ValueError(f"{PATH}: providers allows only {', '.join(only)}, so give these other models: {', '.join(wrong)}")
+
+
 def _number(where, value, low, high, kind=int):
     if isinstance(value, bool) or not isinstance(value, (int, float) if kind is float else int) or not low <= value <= high:
         raise ValueError(f"{PATH}: {where} must be a {'number' if kind is float else 'whole number'} from {low} to {high}")
@@ -360,6 +423,11 @@ def load(project=None, text=None):
         own = (user["repos"][name] or {}).get("settings") if isinstance(user["repos"][name], dict) else None
         cfg["warnings"] += [f"repos.{name}.settings: {w}" for w in _unknown(own or {})]
         if own and name == (project if project is not None else os.environ.get(PROJECT)):
+            wider = [p for p in _providers(f"repos.{name}.settings.providers", own.get("providers", ["-"])) if p != "-"
+                     and p not in _providers("providers", user.get("providers", [p]))]
+            if wider:
+                raise ValueError(f"{PATH}: repos.{name}.settings.providers can only leave providers out: "
+                                 f"{', '.join(wider)} is not in the general list")
             user, cfg["project"] = _merge(user, own), name
     _roles(user, cfg)
     _unblock(user, cfg)
@@ -372,6 +440,7 @@ def load(project=None, text=None):
     cfg["warnings"] += [f"mcp_servers.{name}: {own_servers.SOURCES[s['from']]} has no such server any more, so nothing can use it"
                         for name, s in cfg["mcp_servers"].items() if s.get("gone")]
     cfg["task_types"] = _task_types(user.get("task_types"), cfg)
+    _keep_to_providers(user, cfg)
     cfg["pull_requests"] = user.get("pull_requests", "ask")
     if cfg["pull_requests"] not in ("ask", "auto"):
         raise ValueError(f"{PATH}: pull_requests must be ask or auto")
