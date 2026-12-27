@@ -2,6 +2,9 @@
 # Model names are the ones `opencode models` lists. Model keys and sign-ins stay in each tool. Credentials may go here only
 # as the Azure DevOps token or in MCP server environment entries, in your own copy: never commit or share a file that holds one.
 
+# providers: [openrouter, claude-code]       # the only ones that may get your code: the part of a model's name before the
+                                             # first "/", or claude-code or codex. Left out, every model may run
+
 roles:
   coder:
     harness: opencode                         # or claude-code, codex; "claude-code:haiku" names it for one model

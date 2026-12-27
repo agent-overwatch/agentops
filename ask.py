@@ -19,6 +19,7 @@ import time
 
 import config
 import extras
+import gate
 import loop
 from taskfile import load_task, new_log, session_id
 
@@ -113,7 +114,7 @@ def run_one(folder, models, prompt, title, log_path, mcp=None, allowed=(), kind=
     for model in models:
         started = time.time()
         meta = {"type": "agentops_start", "model": model, "at": dt.datetime.now().isoformat(), "title": title,
-                "worktree": folder, "pid": os.getpid(), "session": session_id(), "answer": True, "kind": kind}
+                "worktree": folder, "pid": os.getpid(), "session": session_id(), "answer": True, "kind": kind, **loop.usage.owner()}
         with open(log_path, "a", encoding="utf-8") as log:
             log.write(json.dumps(meta) + "\n")
         status = "error"
@@ -213,6 +214,7 @@ def run_task(path, project):
             raise RuntimeError(stop)
         known = loop.findings_of(loop._earlier(path, task))
         said, open_points = answer(cfg, task["type"], f"{task['title']}\n\n{task['body']}", project, task, known)
+        said, open_points = gate.redact(said), gate.redact(open_points)
         logs = os.path.join(HERE, "logs")
         report = os.path.join(logs, f"findings-{loop._slug(path)}-{dt.datetime.now():%Y%m%d-%H%M%S}.md")
         with open(report, "w", encoding="utf-8") as f:
@@ -240,6 +242,7 @@ def main():
     config.use(a.project)                        # a repository can have settings of its own
     if a.task:
         os.environ[loop.usage.TASK] = os.path.abspath(a.task)      # every call counts towards this task
+        os.environ[loop.usage.LOOP] = str(os.getpid())
         sys.exit(run_task(os.path.abspath(a.task), a.project and os.path.abspath(a.project)))
     try:
         cfg = config.load()

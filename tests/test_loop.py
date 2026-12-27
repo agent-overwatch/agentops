@@ -23,6 +23,7 @@ tier: cheap
 Do the thing.
 """
 SLUG = "loop-demo"
+REAL_FINISH = finish.finish                      # the env fixture replaces it
 
 
 def git(root, *args):
@@ -1479,3 +1480,124 @@ def test_the_watcher_follows_the_settings_while_it_runs(tmp_path, monkeypatch, c
     assert capsys.readouterr().err.count("line 3 is wrong") == 1
     with pytest.raises(ValueError):
         loop.follow_settings(None, set())                                            # at the start it still says so and stops
+
+
+@pytest.mark.parametrize("tier, final", [("b-gone", None), ("review", None), (None, "openrouter/z-ai/glm-5.4")])
+def test_a_model_the_settings_leave_out_stops_the_task_before_anything_starts(env, monkeypatch, tier, final):
+    path = env["tmp"] / "only.yaml"
+    path.write_text("providers: [github-copilot]\nroles:\n" + "".join(
+        f"  {r}: {{harness: opencode, models: [github-copilot/m]}}\n" for r in ("coder", "reviewer", "final")), encoding="utf-8")
+    monkeypatch.setattr(config, "PATH", str(path))
+    rec = calls()
+    status, message = loop.run_loop(env["repo"], env["task"], tier, final, worker_ok(rec),
+                                    review_text(rec, "NO FINDINGS"), verdict_text(rec, "VERDICT: PASS"))
+    assert status == "blocked" and message.startswith("task: ") and (tier or "allows only") in message
+    assert rec == calls() and not worktree(env).exists()
+
+
+def test_a_finish_command_out_of_bounds_waits_for_the_user_without_another_worker(env, monkeypatch):
+    monkeypatch.setattr(finish, "finish", REAL_FINISH)
+    Path(env["task"]).write_text(TASK.replace("allowed: *", "allowed: worker.txt").replace(
+        "tier:", "finish: python -c \"open('built.txt', 'w').close()\"\ntier:"), encoding="utf-8")
+    rec = calls()
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", None, worker_ok(rec),
+                                    review_text(rec, "NO FINDINGS"), verdict_text(rec, "VERDICT: PASS"))
+    assert status == "blocked" and "built.txt" in message and "allowed" in message
+    assert message.split(":")[0] not in loop.UNBLOCK_STEPS and len(rec["worker"]) == 1 and rec["verdict"] == []
+
+
+@pytest.mark.parametrize("status", ["cancelled", "todo"])        # stopped, or stopped and asked for again right away
+def test_a_task_the_user_stopped_is_not_diagnosed_or_retried(tmp_path, monkeypatch, status):
+    repo, logs, path, report = unblock_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(loop, "unblock_call", lambda *a: pytest.fail("a paid diagnosis"))
+    children = loop.watch_once({"r": entry(repo)}, {}, 2, spawner([]))
+    taskfile.set_status(str(path), status, reason="you stopped it", pid=None)
+    children[str(path)][1].returncode = 1
+    children[str(path)][1].output = "blocked: worker: failed\n"
+    loop._reap(children, spawner([]))
+    settle()
+    task = taskfile.load_task(str(path))
+    assert (task["status"], task["reason"], children) == (status, "you stopped it", {})
+
+
+def test_a_run_records_the_task_and_the_loop_it_belongs_to(monkeypatch, tmp_path):
+    monkeypatch.setenv(loop.usage.TASK, "C:/tasks/a.md")
+    monkeypatch.setenv(loop.usage.LOOP, "42")
+    assert loop.usage.owner() == {"owner": "C:/tasks/a.md", "loop": 42}
+    monkeypatch.delenv(loop.usage.TASK)
+    monkeypatch.setenv(loop.usage.LOOP, "")
+    assert loop.usage.owner() == {}
+
+
+SECRET = "sk-" + "a1" * 15
+
+
+def test_no_report_or_note_repeats_a_secret_a_model_wrote(env, monkeypatch):
+    rec, published = calls(), []
+    monkeypatch.setattr(loop, "publish", lambda worktree, task, text: published.append(text) or "")
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", None, worker_ok(rec),
+                                    review_text(rec, f"1. app.py:3 holds {SECRET}"), verdict_text(rec, f"VERDICT: PASS\n{SECRET}"))
+    assert status == "ready" and len(rec["worker"]) == 2 and SECRET not in published[0]
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", None, lambda *a: (False, f"it printed {SECRET}"),
+                                    review_text(rec, "NO FINDINGS"), verdict_text(rec, "VERDICT: PASS"), retry=True)
+    assert status == "blocked" and SECRET not in message and "looks like an API key" in message
+    written = [p for p in env["logs"].glob("*.md")]
+    assert len(written) >= 4 and not [p.name for p in written if SECRET in p.read_text(encoding="utf-8")]
+
+
+def test_the_diagnosis_is_not_sent_secrets(tmp_path):
+    repo = local_repo(tmp_path)
+    (Path(repo) / "app.py").write_text(f"key = '{SECRET}'\n", encoding="utf-8")
+    (Path(repo) / ".env").write_text("DB=postgres://me:hunter2@db\n", encoding="utf-8")
+    prompt, _ = loop._unblock_prompt("t.md", f"task {SECRET}", "why", "", "", "", "", "", "", loop._unblock_diff(str(repo), "main"), "main")
+    assert SECRET not in prompt and "hunter2" not in prompt and "app.py" in prompt and ".env" in prompt
+
+
+def test_run_logs_are_cleaned_as_they_are_written(tmp_path, monkeypatch):
+    (tmp_path / ".agentops").mkdir()
+    line = json.dumps({"type": "text", "part": {"type": "text", "text": f"found {SECRET}"}})
+    monkeypatch.setattr(loop.shutil, "which", lambda name: name)
+    monkeypatch.setattr(loop.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, line + "\n", ""))
+    loop.opencode_verdict(str(tmp_path), "m/x", "q", str(tmp_path / "log.jsonl"))
+    text = (tmp_path / "log.jsonl").read_text(encoding="utf-8")
+    assert SECRET not in text and json.loads(text)["part"]["text"] == "found [removed: looks like an API key]"
+
+
+def commit(root, name, text="x\n"):
+    (Path(root) / name).write_text(text, encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", f"add {name}")
+
+
+def run_clean(env, **more):
+    rec = calls()
+    return loop.run_loop(env["repo"], env["task"], "cheap", None, worker_ok(rec), review_text(rec, "NO FINDINGS"),
+                         verdict_text(rec, "VERDICT: PASS"), **more)
+
+
+def test_a_task_starts_from_what_was_merged_here_and_not_pushed_yet(env):
+    commit(env["repo"], "merged_here.txt")
+    git(env["repo"], "checkout", "-q", "-b", "something-else")                 # what is checked out does not matter
+    status, message = run_clean(env)
+    assert status == "ready", message
+    assert (worktree(env) / "merged_here.txt").exists() and loop.START == "main"
+    task = taskfile.load_task(env["task"])
+    assert loop._unblock_base(env["repo"], task) == "main"
+
+
+def test_when_both_sides_moved_on_it_starts_from_origin_and_says_what_is_missing(env):
+    commit(env["repo"], "only_here.txt")
+    commit(env["seed"], "only_there.txt")
+    git(env["seed"], "push", "-q", "origin", "main")
+    status, message = run_clean(env)
+    assert status == "ready" and "1 commit that is only in your main is not in it" in message
+    assert (worktree(env) / "only_there.txt").exists() and not (worktree(env) / "only_here.txt").exists()
+
+
+def test_going_on_later_compares_with_where_the_task_started(env):
+    commit(env["repo"], "merged_here.txt")
+    run_clean(env)
+    commit(env["seed"], "only_there.txt")                                      # since then the two went apart
+    git(env["seed"], "push", "-q", "origin", "main")
+    status, message = run_clean(env, retry=True)
+    assert status == "ready" and loop.START == "main"

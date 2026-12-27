@@ -194,3 +194,29 @@ def test_token_can_come_from_the_settings_file(tmp_path, monkeypatch):
     assert hosts.pat() == "from-file"
     monkeypatch.setenv("AZURE_DEVOPS_EXT_PAT", "from-env")
     assert hosts.pat() == "from-env"
+
+
+def test_a_pull_request_does_not_publish_commits_you_kept_here(work):
+    path, calls = work
+    git(path, "checkout", "-q", "main")
+    for name in ("kept-1", "kept-2"):
+        (path / name).write_text("x", encoding="utf-8")
+        git(path, "add", "-A")
+        git(path, "commit", "-qm", name)
+    git(path, "checkout", "-q", "-b", "factory/y")
+    (path / "b.txt").write_text("x", encoding="utf-8")
+    git(path, "add", "-A")
+    git(path, "commit", "-qm", "the task")
+    assert hosts.unpushed(str(path)) == 2
+    open_pr.mark_ready(str(path), TASK, "VERDICT: PASS")
+    with pytest.raises(RuntimeError, match="2 commits of your main that are not on origin yet.*--with-local"):
+        open_pr.open_pr(str(path))
+    assert not calls and not git(path, "ls-remote", "origin", "factory/y")
+    assert open_pr.open_pr(str(path), with_local=True) == WEB + "/pullrequest/5"
+
+
+def test_a_branch_of_what_is_on_origin_holds_nothing_unpushed(work):
+    path, _ = work
+    assert hosts.unpushed(str(path)) == 0
+    git(path, "branch", "-m", "main", "trunk")                       # no local main at all
+    assert hosts.unpushed(str(path)) == 0

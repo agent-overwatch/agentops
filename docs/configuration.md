@@ -38,7 +38,7 @@ roles:
 
 What each harness allows:
 
-| | Coder and reviewer of a change | Everyone else |
+| | Coder | Everyone else, also the first reviewer of a change |
 |---|---|---|
 | OpenCode | edits in the worktree only; no web; no git commit or push, `gh`, `az`, `curl`, package installs | read, search |
 | Claude Code | the same list of refused commands; edits in the worktree only; no web, no MCP servers | read, search |
@@ -49,6 +49,17 @@ What each harness allows:
 - MCP servers (`tools`) work with OpenCode models only. Settings that would lose the `allow` list are refused.
 - Codex support is built from its documentation and tested with sample output, not yet with a real sign-in.
 - GitHub Copilot models run through OpenCode and need a Copilot licence on the account signed in there.
+
+**Keeping your code with one provider.** `providers` lists the only ones that may get it, by the part of a model's name before
+the first `/`, or `claude-code` or `codex`:
+
+```yaml
+providers: [github-copilot]
+```
+Built-in models of anyone else are then gone from the choices, a setting that names one is refused, and AgentOps checks
+again right before each model starts. OpenCode gets the same list. Without `providers`, a task can still ask for any tier in
+`models.json`. `init` writes it for Copilot, Claude Code and local models; `python agentops.py doctor --copilot` says what an older
+settings file still lets through. It says who AgentOps sends to, not which company runs the model behind that provider.
 
 `python setup_opencode.py` adds an `agentops` agent and a plugin to OpenCode, so OpenCode can be the one you talk to;
 `--remove` takes them out.
@@ -63,7 +74,7 @@ repos:
       pull_requests: auto
       roles: {coder: {models: [github-copilot/gpt-6-luna]}}
 ```
-Can hold `roles`, `task_types`, `pull_requests`, `questions`, `unblock_attempts`, `unblock_model`, `skills` and `knowledge_bases`. A list replaces the general one.
+Can hold `providers` (only to leave some out), `roles`, `task_types`, `pull_requests`, `questions`, `unblock_attempts`, `unblock_model`, `skills` and `knowledge_bases`. A list replaces the general one.
 The watcher reads this list again at every scan, so a repository you add or remove counts without a restart.
 
 ## Limits
@@ -107,7 +118,12 @@ For the whole computer. The dashboard's **Settings** page shows a sample of each
 ## Safety
 - The worker's environment drops GitHub, Fly, AWS, Azure, Litestream, admin and Sentry variables, and the model keys of
   the other harnesses.
-- `gate.py` fails the run if files outside `allowed` changed, a line looks like a credential, or a check fails.
+- `gate.py` fails the run if files outside `allowed` changed, a line looks like a credential, or a check fails. The checks do
+  not run when one of the first two is wrong, and the files are looked at again after `finish` commands and the checks, right
+  before the commit. A `finish` command may only change files the task lists in `allowed`.
+- What looks like a credential is taken out of reports, notes, new run logs, pull request texts and the prompt of a diagnosis: they
+  say where it is (`app.py line 3 looks like an API key`) and never repeat it. This goes by known shapes, so a plain word
+  used as a password can slip through. A model that reads a file in the project still sees what is in it.
 - Workers never commit, push or merge. `finish.py` commits on the task's own branch.
 - Programs that a worker or a check starts and leaves running are stopped when the run ends, and named under "Left
   running" in its result and in the task's report (Windows). One started through Task Scheduler, a service or WMI is not
@@ -231,6 +247,8 @@ The host is read from each repository's `origin` address. AgentOps stores no tok
 - `pull_requests: auto`: the branch is pushed and the pull request opened as soon as the task is ready.
 - Only a branch that passed checks, gate and final review, unchanged since. Never the default branch, never a force
   push, never an approval or merge. Workers cannot run `git push`, `gh`, `az` or `open_pr.py`.
+- A task starts from your own default branch when that is ahead of `origin`. Its pull request would then also publish those commits,
+  so it is not opened, with either setting, until you push them or run the command with `--with-local`.
 - Link a work item with `work_item: 123` in the task header, or write `AB#123` in the task.
 - The dashboard links work items and pull requests, and shows the state of Azure DevOps pull requests.
 - `python <agentops>/hosts.py`, run inside an Azure repository, lists the project's repositories.

@@ -10,6 +10,7 @@ Exit code 0 = ready, 1 = blocked. Nothing is pushed, merged or changed on main.
 """
 import argparse
 import datetime as dt
+import fnmatch
 import glob
 import json
 import os
@@ -29,6 +30,7 @@ import harness
 import hosts
 import leftovers
 import open_pr
+import projects
 import usage
 from taskfile import load_task, report_fields, set_status
 
@@ -87,8 +89,29 @@ def _notes(slug, kind, text):
     os.makedirs(LOGS, exist_ok=True)
     path = os.path.join(LOGS, f"notes-{slug}-{dt.datetime.now():%Y%m%d-%H%M%S}-{kind}.md")
     with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
+        f.write(gate.redact(text))
     return path
+
+
+def _start_of(repo, branch, resumed=False):
+    """(what a task's branch starts from, what is missing from it or ""): your own main when it holds everything origin's
+    does, so work merged here and not pushed yet is in it; else origin's. With no origin, the branch that is checked out.
+    A task that goes on keeps the one it started from."""
+    first = _branch_note(repo, branch, "From") if resumed else ""
+    if first and _ref_exists(repo, first):
+        return first, ""
+    if not _has_origin(repo):
+        return hosts.git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "main", ""
+    remote = hosts.base_branch(repo)
+    local = remote.removeprefix("origin/")
+    if resumed or not (_ref_exists(repo, remote) and _ref_exists(repo, f"refs/heads/{local}")):
+        return remote, ""
+    ahead, behind = (int(_git(repo, "rev-list", "--count", f"{a}..{b}")) for a, b in (
+        (remote, f"refs/heads/{local}"), (f"refs/heads/{local}", remote)))
+    if ahead and not behind:
+        return local, ""
+    return remote, ahead and (f"{ahead} commit{'s' * (ahead != 1)} that {'are' if ahead != 1 else 'is'} only in your {local} "
+                              f"{'are' if ahead != 1 else 'is'} not in it, as {remote} has moved on too") or ""
 
 
 def _verdict(text):
@@ -356,6 +379,13 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict, base=N
         task = load_task(task_path)
         before, answers = _settled(slug, task_path)
         tier = tier or task["tier"]
+        if tier not in cfg["tiers"] or tier == "review":             # said now: a worker would only fail on it, twice
+            raise _Blocked(f"task: no tier named {tier} in the settings: one of {', '.join(t for t in cfg['tiers'] if t != 'review')}")
+        if final_model:
+            try:
+                config.check_provider(cfg, config.with_harness(final_model, cfg["final"]["harness"]))
+            except RuntimeError as exc:
+                raise _Blocked(f"task: {exc}") from None
         join = task["type"] == "join"
         if join and not (task["after"] and task["allowed"]):
             raise _Blocked("task: a join task needs `after` (the tasks to put together) and `allowed`")
@@ -373,7 +403,7 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict, base=N
             _git(repo, "fetch", "origin")
         if base and not _ref_exists(repo, base):
             raise _Blocked(f"base: {base} is not a branch in {repo}")
-        start = base or (hosts.base_branch(repo) if has_origin else _git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip())
+        start, missing = (base, "") if base else _start_of(repo, branch, bool(resume_notes))
         START = start
         step = "worktree"
         if not resume_notes:
@@ -381,6 +411,8 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict, base=N
                 raise _Blocked(f"worktree: {branch} or {worktree} already exists")
             os.makedirs(os.path.dirname(worktree), exist_ok=True)
             _git(repo, "worktree", "add", worktree, "-b", branch, "--no-track", start)
+            if not base:
+                _branch_note(repo, branch, "From", start)
             _branch_note(repo, branch, "Task", task_path)
 
         def resolve(name, files, fresh):
@@ -439,7 +471,7 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict, base=N
             os.makedirs(os.path.dirname(goal), exist_ok=True)
             with open(goal, "w", encoding="utf-8") as f:
                 f.write(f"# {task['title']}\n\n{task['body']}\n")
-            findings = review(worktree) or ""
+            findings = gate.redact(review(worktree) or "")
             if not findings.strip():
                 raise _Blocked("review: empty findings")
             if findings.strip() != "NO FINDINGS":
@@ -469,14 +501,14 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict, base=N
                         problem = _gate_message(report) + _gate_output(report)
                     else:
                         step = "finish"
-                        ok, detail = finish.finish(worktree, task["title"], task["checks"], task["finish"])
+                        ok, detail = finish.finish(worktree, task["title"], task["checks"], task["finish"], task=task)
                         head = _git(worktree, "rev-parse", "HEAD")
                         if not ok:
                             problem = "finish: " + (detail or "failed")
             if not problem:
                 step = "verdict"
-                verdict_text = decisions.settle(verdict(worktree, _with_settled(task, before + made, answers), final_model) or "",
-                                                cfg["questions"])
+                verdict_text = gate.redact(verdict(worktree, _with_settled(task, before + made, answers), final_model) or "")
+                verdict_text = decisions.settle(verdict_text, cfg["questions"])
                 made += [d for d in decisions.decided(verdict_text) if d not in before + made]
                 said = _verdict(verdict_text)
                 if said == "PASS":
@@ -492,11 +524,14 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict, base=N
             ok, text = code(tier, _notes(slug, f"fix{late}", problem))
             problem = "" if ok else problem + "\n\nThe last fix round failed too:\n\n" + ((text or "").strip()[:1000] or "failed")
         status, message = "ready", f"ready: {detail.strip()}"
-        message += publish(worktree, task, verdict_text)
+        message += publish(worktree, task, verdict_text) + (f"; {missing}" if missing else "")
     except _Blocked as exc:
         status, message = "blocked", str(exc)
+    except finish.Refused as exc:                 # the task's own command: not for the worker or a diagnosis
+        status, message = "blocked", f"task: {exc}"
     except Exception as exc:                      # noqa: BLE001 - any failure blocks the loop
         status, message = "blocked", f"{step}: {exc}"
+    message = gate.redact(message)
     report = _report(slug, status, message, branch, worktree, findings, verdict_text, repo, task_path, runs,
                      left + leftovers.sweep(), made)
     print(f"{status}: {message}")
@@ -588,7 +623,7 @@ def _claude(worktree, model, prompt, role="final", task=None, log=None):
         raise RuntimeError(str(reply.get("result") or "Claude request failed"))
     if log:
         with open(log, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"type": "text", "part": {"type": "text", "text": reply["result"]}}) + "\n")
+            f.write(json.dumps({"type": "text", "part": {"type": "text", "text": gate.redact(reply["result"])}}) + "\n")
     return reply["result"]
 
 
@@ -599,7 +634,7 @@ def _codex(worktree, model, prompt, role="final", task=None, log=None):
     found = [e for line in r.stdout.splitlines() for e in harness.events("codex", line)]
     if log:
         with open(log, "a", encoding="utf-8") as f:
-            f.writelines(json.dumps(e) + "\n" for e in found)
+            f.writelines(gate.redact_line(json.dumps(e)) + "\n" for e in found)
     said = error = ""
     for event in found:
         part = event.get("part") or {}
@@ -621,6 +656,7 @@ def read_model(folder, name, prompt, role, task=None, log=None):
     global USAGE_ROLE
     runner, model = config.split_model(name)
     if runner != "opencode":
+        config.check_provider(config.load(), name)
         return (_claude if runner == "claude-code" else _codex)(folder, model, prompt, role, task, log)
     os.makedirs(os.path.join(folder, ".agentops"), exist_ok=True)
     previous, USAGE_ROLE = USAGE_ROLE, role
@@ -640,11 +676,6 @@ def first_answer(folder, names, prompt, role, task=None, log=None):
             error = exc
             print(f"{role}: {name} failed: {exc}", file=sys.stderr)
     raise RuntimeError(str(error))
-
-
-def _with_harness(name, runner):
-    """A model name typed without its harness belongs to the role's own."""
-    return name if runner == "opencode" or config.split_model(name)[0] != "opencode" else f"{runner}:{name}"
 
 
 def unblock_call(worktree, model, prompt):
@@ -667,17 +698,17 @@ def real_verdict(worktree, task, model, base=None):
     cfg = config.load()
     extra = extras.combine(cfg["extras"]["final"], task, cfg["knowledge_bases"])
     prompt = VERDICT_PROMPT + decisions.RULES[cfg["questions"]] + extras.prompt_text(extra, worktree)
-    names = [_with_harness(model, cfg["final"]["harness"])] if model else cfg["final_models"]
+    names = [config.with_harness(model, cfg["final"]["harness"])] if model else cfg["final_models"]
     return first_answer(worktree, names, prompt, "final", (task or {}).get("path"))
 
 
 def opencode_verdict(worktree, model, text=VERDICT_PROMPT, log=None, mcp=None, allowed=()):
     """The same final review through OpenCode, allowed to read the worktree and nothing else."""
-    rules = {"*": "deny", "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny"},
-             "glob": "allow", "grep": "allow", "list": "allow"}
-    rules.update({name: "allow" for name in allowed})    # after "*": the last match wins
+    cfg = config.load()
+    config.check_provider(cfg, model)
     with open(os.path.join(worktree, "opencode.json"), "w", encoding="utf-8") as f:
-        json.dump({"share": "disabled", "autoupdate": False, "small_model": model, "permission": rules}, f)
+        json.dump({"share": "disabled", "autoupdate": False, "small_model": model, "permission": harness.reader_rules(allowed),
+                   **config.opencode_limits(cfg)}, f)
     prompt = os.path.join(worktree, ".agentops", "verdict-prompt.md")
     with open(prompt, "w", encoding="utf-8") as f:
         f.write(text)
@@ -695,7 +726,7 @@ def opencode_verdict(worktree, model, text=VERDICT_PROMPT, log=None, mcp=None, a
                        env=env, timeout=1800)
     if log:                              # the dashboard reads OpenCode's events from here
         with open(log, "a", encoding="utf-8") as f:
-            f.write(r.stdout)
+            f.writelines(gate.redact_line(line) for line in r.stdout.splitlines(keepends=True))
     said = error = ""
     used = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
     cost = 0.0
@@ -906,9 +937,7 @@ def _last_result(slug):
 def _unblock_base(repo, task):
     if task["base"]:
         return task["base"]
-    if _has_origin(repo):
-        return hosts.base_branch(repo)
-    return hosts.git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "main"
+    return _start_of(repo, f"factory/{_slug(task['path'])}", resumed=True)[0]
 
 
 def _unblock_diff(worktree, base):
@@ -923,7 +952,9 @@ def _unblock_diff(worktree, base):
              f"## diff against `{base}` (committed, staged and unstaged)\n\n"
              f"{git('diff', f'{base}...HEAD')}\n\n{git('diff', 'HEAD')}"]
     for path in untracked:               # new files appear in no diff: show their text instead
-        parts.append(f"## new file `{path}`\n\n{_read(os.path.join(worktree, path))}")
+        held = any(fnmatch.fnmatch(os.path.basename(path), p) for p in projects.SECRET_FILES)
+        parts.append(f"## new file `{path}`\n\n"
+                     + ("(not shown: such a file often holds passwords)" if held else _read(os.path.join(worktree, path))))
     return "\n\n".join(parts)
 
 
@@ -949,7 +980,7 @@ def _unblock_prompt(task_path, task_text, reason, report_path, report_text, resu
     ]
     sources = [label for label, _ in sections]
     prompt = (UNBLOCK_PROMPT + "\n\n# Sources\n\n" + "\n".join(f"- {s}" for s in sources) + "\n\n"
-              + "\n\n".join(f"# {label}\n\n{text}" for label, text in sections))
+              + "\n\n".join(f"# {label}\n\n{gate.redact(text)}" for label, text in sections))
     return prompt, sources
 
 
@@ -1024,7 +1055,7 @@ def _unblock(path, repo, reason, report_path, spawn, children):
                                       diff=_unblock_diff(worktree, base), base=base)
     try:
         with usage.counting(os.path.abspath(path), task["from"]):
-            answer = unblock_call(worktree, _with_harness(cfg["unblock_model"], cfg["final"]["harness"]), prompt) or ""
+            answer = gate.redact(unblock_call(worktree, config.with_harness(cfg["unblock_model"], cfg["final"]["harness"]), prompt) or "")
         decision = _parse_unblock(answer)
     except Exception as exc:                      # noqa: BLE001 - a failed diagnosis is a give_up for the user
         answer = f"(diagnosis call failed: {exc})"
@@ -1171,6 +1202,11 @@ def _reap(children, spawn=None):
         if proc.poll() is None:
             continue
         children.pop(path)
+        try:
+            if load_task(path)["status"] in ("cancelled", "todo"):       # the user stopped it, and may have asked for it again
+                continue
+        except (OSError, UnicodeDecodeError, ValueError):
+            pass
         out = ""
         try:
             out = proc.communicate()[0] or ""
@@ -1357,6 +1393,7 @@ def main():
         ap.error("--resume and --notes go together")
     config.use(a.repo)                           # the repository's own settings, for this process and its workers
     os.environ[usage.TASK] = os.path.abspath(a.task)       # so the reviews are counted with the task too
+    os.environ[usage.LOOP] = str(os.getpid())
     if load_task(a.task)["type"] not in ("development", "join"):
         ap.error("that is a question, not a coding task: run python ask.py --task FILE")
     if __name__ == "__main__":                    # never for the watcher, whose tasks may outlive it, or inside a test

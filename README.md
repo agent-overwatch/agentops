@@ -54,7 +54,8 @@ goal ─► plan ─┬─► task: worker ─► review ─► gate ─► chec
 ```
 python loop.py --repo C:/path/to/repo --task tasks/<project>/<task>.md [--tier cheap] [--final-model opus] [--base BRANCH]
 ```
-One command: fetch `origin`, a `factory/<task>` worktree from the default branch, the worker, an intermediate review with
+One command: fetch `origin`, a `factory/<task>` worktree from the newest default branch (your own when it holds everything
+`origin` has, so what you merged on this computer is in it), the worker, an intermediate review with
 one fix round, the gate, `finish` (checks and a commit on the branch) and a final verdict. What the gate, the checks or the
 verdict find goes back to the worker, `limits.fix_rounds` times (2), on a stronger tier after the first. `--tier` defaults to the task
 file's tier. `--base` starts from another branch; on a repository with no `origin` the fetch is skipped and the
@@ -141,7 +142,7 @@ type: development                        # the default; or investigation, suppor
 allowed: src/*, tests/*                  # globs the worker may change (coding only)
 forbidden: src/legacy/*                  # optional, plus the defaults in gate.py
 checks: python -m pytest -q | python -m ruff check .
-finish: python tools/bump_version.py     # optional, runs before the commit
+finish: python tools/bump_version.py     # optional, runs before the commit; may change only files in `allowed`
 tier: cheap                              # free, cheap or strong
 after: earlier-task                      # optional: starts when that is done, with its code or findings
 status: todo                             # hands it to the watcher

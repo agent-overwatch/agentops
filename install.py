@@ -33,11 +33,20 @@ def output(*command):
 
 
 def used_models(cfg):
-    """Every model a task can reach through the ordinary tiers and the final review."""
-    models = [m for tier in ("free", "cheap", "strong", "review") for m in cfg["tiers"][tier]]
-    models += [cfg["helper_model"], *cfg["final_models"], *cfg["planner"], cfg["learner"]]
-    models += [m for part in (cfg["task_types"], cfg["reviewers"]) for one in part.values() for m in one["models"]]
-    return [m for m in dict.fromkeys(models) if m]
+    """Every model that runs without a task asking for a special tier: what has to be installed and signed in for them."""
+    return list(dict.fromkeys(m for _, m, needed in config.reachable(cfg) if needed))
+
+
+def not_copilot(cfg, projects):
+    """Every setting that can send a task elsewhere than GitHub Copilot, and what to do about it. [] when there is none."""
+    seen, out = set(), []
+    for name, one in [("", cfg), *projects.items()]:
+        for setting, model, _ in config.reachable(one):
+            if config.provider_of(model) != "github-copilot" and (setting, model) not in seen:
+                seen.add((setting, model))
+                out.append((f"repos.{name}: " if name else "") + f"{setting} ({model})")
+    return [f"not Copilot only: a task can still use {', '.join(out)}. In {config.PATH}, give the roles you set Copilot "
+            "models and add the line `providers: [github-copilot]`, which takes the built-in others away"] if out else []
 
 
 GET = {"opencode": "OpenCode is missing: npm install -g opencode-ai (needs Node.js)",
@@ -89,19 +98,17 @@ def problems(copilot):
         return found + ([] if shutil.which("opencode") else [GET["opencode"]]) + ["no settings file yet: run python install.py (add --copilot for GitHub Copilot only)"]
     try:
         cfg = config.load()
-        projects = [config.load(name) for name in cfg["repos"]]          # their own settings can be wrong too
+        projects = {name: config.load(name) for name in cfg["repos"]}          # their own settings can be wrong too
     except ImportError:
         return found + ["PyYAML is missing: pip install -r requirements.txt"]
     except ValueError as exc:
         return found + [str(exc)]
-    models = list(dict.fromkeys(m for c in (cfg, *projects) for m in used_models(c)))
+    models = list(dict.fromkeys(m for c in (cfg, *projects.values()) for m in used_models(c)))
     for name in sorted({config.split_model(m)[0] for m in models}, key=config.HARNESSES.index):
         if not shutil.which(harness.PROGRAM[name]):
             found.append(GET[name])
     if copilot:
-        others = [m for m in models if not m.startswith("github-copilot/")]
-        if others:
-            found.append(f"not Copilot only: {', '.join(others)}. Edit {config.PATH}")
+        found += not_copilot(cfg, projects)
     for name, entry in cfg["repos"].items():
         if not os.path.isdir(entry["path"]):
             found.append(f"repos.{name}: {entry['path']} is not a folder")

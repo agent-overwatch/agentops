@@ -63,7 +63,7 @@ flowchart TD
     T["Task file"] --> W["New worktree, branch factory/&lt;name&gt;<br/>from the base branch, plus the code of the<br/>tasks it comes after"]
     W --> C["Worker<br/>run_worker.py: the tier's models in order,<br/>on OpenCode, Claude Code or Codex"]
     C -- "failed: once more, a tier up" --> C
-    C -- ok --> R["Intermediate review<br/>review.py, and reviewers of your own"]
+    C -- ok --> R["Intermediate review, only reads<br/>review.py, and reviewers of your own"]
     R -- findings --> FX["Worker fixes them"]
     R -- NO FINDINGS --> G
     FX --> G["Gate<br/>gate.py: only allowed files changed, no secrets,<br/>nothing committed by the worker, checks pass"]

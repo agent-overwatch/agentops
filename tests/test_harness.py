@@ -112,3 +112,45 @@ def test_a_reviewer_of_your_own_adds_to_the_review(tmp_path, monkeypatch):
     assert ("NO FINDINGS" + added).strip() != "NO FINDINGS"            # so the worker is asked to fix it
     assert asked["security"][0] == ["claude-code:opus"] and "Look for secrets." in asked["security"][1]
     assert asked["style"][0] == config.load()["tiers"]["review"]
+
+
+@pytest.mark.parametrize("start", [
+    lambda folder: run_worker.run_model("openrouter/m", folder, "p", os.path.join(folder, "l"), 60, 60, {}),
+    lambda folder: loop.read_model(folder, "openrouter/m", "p", "final"),
+    lambda folder: loop.read_model(folder, "claude-code:opus", "p", "final"),
+    lambda folder: loop.read_model(folder, "codex:m", "p", "final"),
+    lambda folder: loop.opencode_verdict(folder, "openrouter/m", "p"),           # what ask.py and learn.py call
+])
+def test_no_program_starts_for_a_model_outside_the_providers(tmp_path, monkeypatch, start):
+    (tmp_path / ".agentops").mkdir()
+    path = tmp_path / "c.yaml"
+    path.write_text("providers: [github-copilot]\nroles:\n" + "".join(
+        f"  {r}: {{harness: opencode, models: [github-copilot/m]}}\n" for r in ("coder", "reviewer", "final")), encoding="utf-8")
+    monkeypatch.setattr(config, "PATH", str(path))
+    monkeypatch.setattr(run_worker, "MODELS", config.load())
+    started = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: started.append(a))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: started.append(a))
+    with pytest.raises(RuntimeError, match="allows only github-copilot"):
+        start(str(tmp_path))
+    assert started == []
+
+
+def test_opencode_is_held_to_the_same_providers(tmp_path, monkeypatch):
+    path = tmp_path / "c.yaml"
+    path.write_text("providers: [github-copilot]\nroles:\n" + "".join(
+        f"  {r}: {{harness: opencode, models: [github-copilot/m]}}\n" for r in ("coder", "reviewer", "final")), encoding="utf-8")
+    monkeypatch.setattr(config, "PATH", str(path))
+    monkeypatch.setattr(run_worker, "MODELS", config.load())
+    folder = tmp_path / "w"
+    (folder / ".agentops").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(folder)], check=True)
+    (tmp_path / "t.md").write_text("x", encoding="utf-8")
+    run_worker.prepare(str(folder), {"path": str(tmp_path / "t.md")}, None, {"skills": [], "knowledge": [], "tools": {}})
+    seen = [json.loads((folder / "opencode.json").read_text(encoding="utf-8"))]
+    monkeypatch.setattr(loop.shutil, "which", lambda name: name)
+    monkeypatch.setattr(loop.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(
+        cmd, 0, '{"type":"text","part":{"type":"text","text":"ok"}}\n', ""))
+    loop.opencode_verdict(str(folder), "github-copilot/m", "q")
+    seen.append(json.loads((folder / "opencode.json").read_text(encoding="utf-8")))
+    assert [s["enabled_providers"] for s in seen] == [["github-copilot"]] * 2

@@ -20,9 +20,43 @@ def machine(tmp_path, monkeypatch):
 
 def test_copilot_settings_use_nothing_but_copilot(machine):
     assert install.write_settings(copilot=True)
-    assert all(m.startswith("github-copilot/") for m in install.used_models(config.load()))
+    assert {config.provider_of(m) for _, m, _ in config.reachable(config.load())} == {"github-copilot"}
     assert config.load()["final"]["harness"] == "opencode"
     assert install.problems(copilot=True) == []
+
+
+LEGACY = """roles:
+  coder: {harness: opencode, models: [github-copilot/claude-haiku-5.5, github-copilot/gpt-6-luna]}
+  reviewer: {harness: opencode, models: [github-copilot/gpt-6-luna]}
+  final: {harness: opencode, models: [github-copilot/gpt-6.2-sol]}
+
+pull_requests: ask
+"""                                # what init --provider copilot wrote before there was a providers: setting
+
+
+def settings(text):
+    os.makedirs(os.path.dirname(config.PATH), exist_ok=True)
+    with open(config.PATH, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def test_an_older_copilot_setup_is_told_which_models_a_task_can_still_pick(machine):
+    settings(LEGACY)
+    found = "\n".join(install.problems(copilot=True))
+    assert "not Copilot only" in found and "providers: [github-copilot]" in found
+    assert "roles.coder.tiers.b-glm (openrouter/z-ai/glm-5.4)" in found and "roles.coder.tiers.local" in found
+    assert install.problems(copilot=False) == []           # nothing has to be installed for a model no task asked for
+    settings("providers: [github-copilot]\n" + LEGACY)
+    assert install.problems(copilot=True) == []
+
+
+def test_the_copilot_check_names_the_project_and_the_diagnosis(machine, tmp_path):
+    (tmp_path / "shop").mkdir()
+    settings(LEGACY + "unblock_model: openrouter/a/b\nrepos:\n  shop:\n    path: " + json.dumps(str(tmp_path / "shop"))
+             + "\n    settings: {roles: {planner: {models: [openrouter/c/d]}}}\n")
+    found = "\n".join(install.problems(copilot=True))
+    assert "unblock_model (openrouter/a/b)" in found and "repos.shop: roles.planner.models (openrouter/c/d)" in found
+    assert found.count("(openrouter/z-ai/glm-5.4)") == 1       # the project has it too, once is enough
 
 
 def test_existing_settings_are_kept_and_reported(machine):
@@ -44,6 +78,7 @@ def test_a_setup_without_opencode_only_needs_what_it_uses(machine, monkeypatch):
         f.write(agentops.minimal_config("claude", {}))
     monkeypatch.setattr(install.shutil, "which", lambda name: name if name in ("git", "claude") else None)
     assert install.problems(copilot=False) == []
+    settings(agentops.minimal_config("claude", {}).replace("providers: [claude-code]", "# providers:"))
     with open(config.PATH, "a", encoding="utf-8") as f:
         f.write("limits: {}\ntask_types: {support: {models: ['codex:gpt-6.2', ollama/qwen3]}}\n")
     found = "\n".join(install.problems(copilot=False))

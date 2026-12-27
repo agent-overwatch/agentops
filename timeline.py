@@ -118,7 +118,8 @@ def _lane(runs, reports, file, blocked, now, dismissed=()):
         failed = last and last["state"] in ENDED and status != "done"
         row.update(status=ENDED[last["state"]] if failed else "Cancelled" if status == "cancelled" else "Finished",
                    since=last["end"] if last else file["mtime"], tone="bad" if failed else "done",
-                   act={"kind": "rerun", "id": last["id"]} if failed and last.get("can_rerun") else None)
+                   act={"kind": "retry", "id": task_id, "reason": file["reason"]} if failed and status == "cancelled" else
+                   {"kind": "rerun", "id": last["id"]} if failed and last.get("can_rerun") else None)
     row["steps"] = steps
     row["segs"] = _merge([s["from"], s["to"], s["kind"]] for s in steps)
     if row["segs"]:

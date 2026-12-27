@@ -151,7 +151,7 @@ def parse(path, keep=8):
             run["start"] = run["start"] or dt.datetime.fromisoformat(e["at"]).timestamp()
             run["models"].append({"name": e["model"].split("/")[-1], "status": "running", "cost": 0.0})
             run.update({k: e[k] for k in ("title", "worktree", "revision", "session", "skills", "pid", "task", "tier", "notes",
-                                             "ponytail", "given", "answer", "kind") if k in e})
+                                             "ponytail", "given", "answer", "kind", "owner", "loop") if k in e})
             run["status"] = run["seconds"] = None
         elif kind == "agentops_end" and run["models"]:
             run["models"][-1]["status"] = run["status"] = e["status"]
@@ -572,7 +572,7 @@ def taskfiles(repos, records=()):
         repo, _, name = task_id.partition("/")
         key = usage.task_key(path)
         folder = os.path.dirname(key)
-        if folder not in plans and os.path.isfile(os.path.join(os.path.dirname(path), "PLAN.md")):
+        if folder not in plans and plan.is_plan(os.path.dirname(path)):
             plans[folder] = usage.spent(by_folder.get(folder, []))
         out.append({"repo": repo, "name": name, "spent": usage.spent(by_task.get(key, [])), "plan_spent": plans.get(folder),
                     "title": task["title"], "type": task["type"], "after": task["after"], "status": task["status"], "from": task["from"],
@@ -813,6 +813,42 @@ def command_line(pid):
                            f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"],
                           capture_output=True, text=True, check=False,
                           creationflags=subprocess.CREATE_NO_WINDOW).stdout
+
+
+def _runs(pid, script, naming=""):
+    """Whether this number still belongs to one of our own programs: it may be another program's by now. Never the watcher."""
+    try:
+        line = command_line(pid)
+    except (OSError, ValueError, TypeError):
+        return False
+    return bool(re.search(rf"(?:^|[\s\\/\"])(?:{script})\.py(?:[\s\"]|$)", line)) and "--watch" not in line and naming in line
+
+
+def _kill(pid):
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(pid))], capture_output=True, check=False,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        try:
+            os.kill(int(pid), 15)
+        except ProcessLookupError:                       # it ended together with the one before it
+            pass
+
+
+def stop_task(path, loop_pid, run_pid=None):
+    """Ends the process that runs this task, and what it started, for good: the task file says so first, or the watcher
+    would take the end for a failure and have it diagnosed and tried again. Its folder stays for Try again."""
+    pids = [loop_pid] if path and loop_pid and _runs(loop_pid, "loop|ask", os.path.basename(path)) else []
+    pids += [run_pid] if run_pid and _runs(run_pid, "run_worker|ask|learn") else []
+    if not pids:
+        return False, "its process is already gone"
+    watched = {usage.task_key(p): p for p in task_paths(config.load().get("repos")).values()} if path else {}
+    file = watched.get(usage.task_key(path)) if path else None       # one path can be written in several ways
+    if file and load_task(file)["status"] in ("running", "diagnosing"):
+        set_status(file, "cancelled", reason="you stopped it", pid=None, step=None)
+    for pid in dict.fromkeys(pids):
+        _kill(pid)
+    return True, "stopped: nothing starts again unless you say Try again" if path else "stopped"
 
 
 def busy_folder(worktree, logs):
@@ -1123,6 +1159,13 @@ def change_settings(action, name, fields):
     return True, "saved"
 
 
+def _done(path):
+    try:
+        return load_task(path)["status"] == "done"
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+
+
 def act(action, run_id, text=None, **fields):
     """Stops or re-runs one worker run, answers a blocked task, or works the Tasks tab and its New task form.
     Returns (ok, message). Ids are only compared against ids the server lists itself, never used as a path."""
@@ -1159,13 +1202,21 @@ def act(action, run_id, text=None, **fields):
             return True, "queued for the watcher" + ("" if watcher_running() else
                                                       " (no watcher is running: start python loop.py --watch)")
         if action == "start":
-            count = plan.start(os.path.dirname(path)) if status == "planned" else 0
-            if not count:
+            if status != "planned":
                 return False, "only a planned task can be started"
-            return True, f"{count} tasks queued for the watcher" + ("" if watcher_running() else
-                                                                   " (no watcher is running: start python loop.py --watch)")
-        if status not in ("todo", "planned"):
-            return False, "only a planned or todo task can be cancelled"
+            beside = os.path.dirname(path)
+            if plan.is_plan(beside):
+                count, waits = plan.start(beside), []
+            else:                                        # tasks that only share a folder were never one plan
+                set_status(path, "todo")
+                count, waits = 1, [name for name in load_task(path)["after"] if not _done(os.path.join(beside, name + ".md"))]
+            return True, (f"{count} task{'s' * (count != 1)} queued for the watcher"
+                          + (f". It starts after {', '.join(waits)}, which you start yourself" if waits else "")
+                          + ("" if watcher_running() else " (no watcher is running: start python loop.py --watch)"))
+        if status == "running":
+            return stop_task(path, load_task(path)["pid"])
+        if status not in ("todo", "planned", "diagnosing"):          # a diagnosis sees the change when it is done
+            return False, "only a planned, todo or running task can be cancelled"
         set_status(path, "cancelled")
         return True, "cancelled"
     if action == "new_task":
@@ -1203,16 +1254,12 @@ def act(action, run_id, text=None, **fields):
     if action == "stop":
         if what not in LIVE_STAGES or not run.get("pid"):
             return False, "that run is not running"
-        if not re.search(r"(?:^|[\s\\/\"])(?:run_worker|ask|learn)\.py(?:[\s\"]|$)", command_line(run["pid"])):      # the number may belong to another program by now
-            return False, "its process is already gone"
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(run["pid"]))], capture_output=True, check=False,
-                           creationflags=subprocess.CREATE_NO_WINDOW)
-        else:
-            os.kill(int(run["pid"]), 15)
+        ok, message = stop_task(run.get("owner"), run.get("loop"), run["pid"])
+        if not ok:
+            return ok, message
         with open(path, "a", encoding="utf-8") as f:
             f.write("\n" + json.dumps({"type": "agentops_end", "status": "stopped"}) + "\n")
-        return True, "stopped"
+        return True, message
     if action == "rerun":
         if not can_rerun(run, what):
             return False, "that run can't be re-run"

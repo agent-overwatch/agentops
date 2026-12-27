@@ -242,6 +242,10 @@ def write(folder, name, plan, goal, status):
     return target
 
 
+def is_plan(folder):
+    return os.path.isfile(os.path.join(folder, "PLAN.md"))
+
+
 def start(folder):
     """Hands every planned task in a plan's folder to the watcher; returns how many."""
     count = 0
