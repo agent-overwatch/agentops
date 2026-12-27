@@ -19,6 +19,7 @@ import time
 
 import config
 import extras
+import gate
 import loop
 from taskfile import load_task, new_log, session_id
 
@@ -213,6 +214,7 @@ def run_task(path, project):
             raise RuntimeError(stop)
         known = loop.findings_of(loop._earlier(path, task))
         said, open_points = answer(cfg, task["type"], f"{task['title']}\n\n{task['body']}", project, task, known)
+        said, open_points = gate.redact(said), gate.redact(open_points)
         logs = os.path.join(HERE, "logs")
         report = os.path.join(logs, f"findings-{loop._slug(path)}-{dt.datetime.now():%Y%m%d-%H%M%S}.md")
         with open(report, "w", encoding="utf-8") as f:

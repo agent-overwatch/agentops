@@ -102,3 +102,10 @@ def test_what_the_worker_staged_on_the_side_is_not_committed(repo):
     git(repo, "add", "-f", ".agentops/prompt.md")
     ok, out = finish.finish(str(repo), "notes", [], task=task())
     assert ok and git(repo, "show", "--name-only", "--format=", "HEAD").stdout.split() == ["notes.txt"]
+
+
+def test_a_failing_check_does_not_repeat_a_secret(repo):
+    write(repo, "notes.txt", "x\n")
+    key = "sk-" + "a1" * 15
+    ok, out = finish.finish(str(repo), "notes", [f"python -c \"import sys; print('{key[:9]}' + '{key[9:]}'); sys.exit(1)\""])
+    assert ok is False and key not in out and "looks like an API key" in out

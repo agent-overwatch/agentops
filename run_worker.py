@@ -144,7 +144,7 @@ def run_model(model, worktree, prompt, log_path, timeout, stall, meta, reader=Fa
         def read_out():
             for line in p.stdout:
                 found = harness.events(runner, line)
-                log.write(line if opencode else "".join(json.dumps(e) + "\n" for e in found))
+                log.write(gate.redact_line(line) if opencode else "".join(gate.redact_line(json.dumps(e)) + "\n" for e in found))
                 log.flush()                 # dashboard.py follows the log while the worker runs
                 if line.lstrip().startswith("{"):
                     last_progress[0] = time.time()
@@ -185,6 +185,7 @@ def run_model(model, worktree, prompt, log_path, timeout, stall, meta, reader=Fa
                 else p.kill()
             break
         th.join(timeout=10)
+        stats["text"], stats["errors"] = gate.redact(stats["text"]), [gate.redact(e) for e in stats["errors"]]
         if status == "done" and (p.returncode or stats["steps"] == 0):
             status = "error"
         elif status == "done" and stats["tools"] == 0:

@@ -10,6 +10,7 @@ Exit code 0 = ready, 1 = blocked. Nothing is pushed, merged or changed on main.
 """
 import argparse
 import datetime as dt
+import fnmatch
 import glob
 import json
 import os
@@ -29,6 +30,7 @@ import harness
 import hosts
 import leftovers
 import open_pr
+import projects
 import usage
 from taskfile import load_task, report_fields, set_status
 
@@ -87,7 +89,7 @@ def _notes(slug, kind, text):
     os.makedirs(LOGS, exist_ok=True)
     path = os.path.join(LOGS, f"notes-{slug}-{dt.datetime.now():%Y%m%d-%H%M%S}-{kind}.md")
     with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
+        f.write(gate.redact(text))
     return path
 
 
@@ -446,7 +448,7 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict, base=N
             os.makedirs(os.path.dirname(goal), exist_ok=True)
             with open(goal, "w", encoding="utf-8") as f:
                 f.write(f"# {task['title']}\n\n{task['body']}\n")
-            findings = review(worktree) or ""
+            findings = gate.redact(review(worktree) or "")
             if not findings.strip():
                 raise _Blocked("review: empty findings")
             if findings.strip() != "NO FINDINGS":
@@ -482,8 +484,8 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict, base=N
                             problem = "finish: " + (detail or "failed")
             if not problem:
                 step = "verdict"
-                verdict_text = decisions.settle(verdict(worktree, _with_settled(task, before + made, answers), final_model) or "",
-                                                cfg["questions"])
+                verdict_text = gate.redact(verdict(worktree, _with_settled(task, before + made, answers), final_model) or "")
+                verdict_text = decisions.settle(verdict_text, cfg["questions"])
                 made += [d for d in decisions.decided(verdict_text) if d not in before + made]
                 said = _verdict(verdict_text)
                 if said == "PASS":
@@ -506,6 +508,7 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict, base=N
         status, message = "blocked", f"task: {exc}"
     except Exception as exc:                      # noqa: BLE001 - any failure blocks the loop
         status, message = "blocked", f"{step}: {exc}"
+    message = gate.redact(message)
     report = _report(slug, status, message, branch, worktree, findings, verdict_text, repo, task_path, runs,
                      left + leftovers.sweep(), made)
     print(f"{status}: {message}")
@@ -597,7 +600,7 @@ def _claude(worktree, model, prompt, role="final", task=None, log=None):
         raise RuntimeError(str(reply.get("result") or "Claude request failed"))
     if log:
         with open(log, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"type": "text", "part": {"type": "text", "text": reply["result"]}}) + "\n")
+            f.write(json.dumps({"type": "text", "part": {"type": "text", "text": gate.redact(reply["result"])}}) + "\n")
     return reply["result"]
 
 
@@ -608,7 +611,7 @@ def _codex(worktree, model, prompt, role="final", task=None, log=None):
     found = [e for line in r.stdout.splitlines() for e in harness.events("codex", line)]
     if log:
         with open(log, "a", encoding="utf-8") as f:
-            f.writelines(json.dumps(e) + "\n" for e in found)
+            f.writelines(gate.redact_line(json.dumps(e)) + "\n" for e in found)
     said = error = ""
     for event in found:
         part = event.get("part") or {}
@@ -700,7 +703,7 @@ def opencode_verdict(worktree, model, text=VERDICT_PROMPT, log=None, mcp=None, a
                        env=env, timeout=1800)
     if log:                              # the dashboard reads OpenCode's events from here
         with open(log, "a", encoding="utf-8") as f:
-            f.write(r.stdout)
+            f.writelines(gate.redact_line(line) for line in r.stdout.splitlines(keepends=True))
     said = error = ""
     used = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
     cost = 0.0
@@ -928,7 +931,9 @@ def _unblock_diff(worktree, base):
              f"## diff against `{base}` (committed, staged and unstaged)\n\n"
              f"{git('diff', f'{base}...HEAD')}\n\n{git('diff', 'HEAD')}"]
     for path in untracked:               # new files appear in no diff: show their text instead
-        parts.append(f"## new file `{path}`\n\n{_read(os.path.join(worktree, path))}")
+        held = any(fnmatch.fnmatch(os.path.basename(path), p) for p in projects.SECRET_FILES)
+        parts.append(f"## new file `{path}`\n\n"
+                     + ("(not shown: such a file often holds passwords)" if held else _read(os.path.join(worktree, path))))
     return "\n\n".join(parts)
 
 
@@ -954,7 +959,7 @@ def _unblock_prompt(task_path, task_text, reason, report_path, report_text, resu
     ]
     sources = [label for label, _ in sections]
     prompt = (UNBLOCK_PROMPT + "\n\n# Sources\n\n" + "\n".join(f"- {s}" for s in sources) + "\n\n"
-              + "\n\n".join(f"# {label}\n\n{text}" for label, text in sections))
+              + "\n\n".join(f"# {label}\n\n{gate.redact(text)}" for label, text in sections))
     return prompt, sources
 
 
@@ -1029,7 +1034,7 @@ def _unblock(path, repo, reason, report_path, spawn, children):
                                       diff=_unblock_diff(worktree, base), base=base)
     try:
         with usage.counting(os.path.abspath(path), task["from"]):
-            answer = unblock_call(worktree, config.with_harness(cfg["unblock_model"], cfg["final"]["harness"]), prompt) or ""
+            answer = gate.redact(unblock_call(worktree, config.with_harness(cfg["unblock_model"], cfg["final"]["harness"]), prompt) or "")
         decision = _parse_unblock(answer)
     except Exception as exc:                      # noqa: BLE001 - a failed diagnosis is a give_up for the user
         answer = f"(diagnosis call failed: {exc})"

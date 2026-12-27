@@ -105,3 +105,11 @@ def test_the_log_ends_without_a_gate(review):
     log = next((review.home / "logs").glob("review-*.jsonl"))
     kinds = [json.loads(line)["type"] for line in log.read_text(encoding="utf-8").splitlines()]
     assert kinds[0] == "agentops_start" and kinds[-1] == "agentops_end"
+
+
+def test_a_worker_run_leaves_no_secret_in_its_log_or_result(review):
+    key = "sk-" + "a1" * 15
+    code, said, _ = review({"openrouter/a": (f"1. app.py:3 holds {key}", 0)})
+    assert code == 0 and "looks like an API key" in said
+    files = list((review.home / "logs").iterdir())
+    assert len(files) == 2 and not [f.name for f in files if key in f.read_text(encoding="utf-8")]

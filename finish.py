@@ -4,7 +4,7 @@ import subprocess
 import gate
 
 def _tail(out):
-    return "\n".join((out or "").strip().splitlines()[-25:])
+    return "\n".join(gate.redact(out or "").strip().splitlines()[-25:])
 
 
 def _git(worktree, *args):
@@ -31,7 +31,7 @@ class Refused(Exception):
 
 def _out_of_bounds(worktree, task):
     _, scope, secrets = gate.look(worktree, task) if task else ((), (), ())
-    return "; ".join([*scope, *(f"looks like a secret: {s}" for s in secrets)])
+    return "; ".join([*scope, *(f"a secret? {s}" for s in secrets)])
 
 
 def finish(worktree: str, title: str, checks: list[str], prepare: list[str] = (), task: dict | None = None) -> tuple[bool, str]:

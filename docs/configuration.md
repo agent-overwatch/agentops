@@ -121,6 +121,9 @@ For the whole computer. The dashboard's **Settings** page shows a sample of each
 - `gate.py` fails the run if files outside `allowed` changed, a line looks like a credential, or a check fails. The checks do
   not run when one of the first two is wrong, and the files are looked at again after `finish` commands and the checks, right
   before the commit. A `finish` command may only change files the task lists in `allowed`.
+- What looks like a credential is taken out of reports, notes, new run logs, pull request texts and the prompt of a diagnosis: they
+  say where it is (`app.py line 3 looks like an API key`) and never repeat it. This goes by known shapes, so a plain word
+  used as a password can slip through. A model that reads a file in the project still sees what is in it.
 - Workers never commit, push or merge. `finish.py` commits on the task's own branch.
 - Programs that a worker or a check starts and leaves running are stopped when the run ends, and named under "Left
   running" in its result and in the task's report (Windows). One started through Task Scheduler, a service or WMI is not

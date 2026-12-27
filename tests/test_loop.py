@@ -1527,3 +1527,37 @@ def test_a_run_records_the_task_and_the_loop_it_belongs_to(monkeypatch, tmp_path
     monkeypatch.delenv(loop.usage.TASK)
     monkeypatch.setenv(loop.usage.LOOP, "")
     assert loop.usage.owner() == {}
+
+
+SECRET = "sk-" + "a1" * 15
+
+
+def test_no_report_or_note_repeats_a_secret_a_model_wrote(env, monkeypatch):
+    rec, published = calls(), []
+    monkeypatch.setattr(loop, "publish", lambda worktree, task, text: published.append(text) or "")
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", None, worker_ok(rec),
+                                    review_text(rec, f"1. app.py:3 holds {SECRET}"), verdict_text(rec, f"VERDICT: PASS\n{SECRET}"))
+    assert status == "ready" and len(rec["worker"]) == 2 and SECRET not in published[0]
+    status, message = loop.run_loop(env["repo"], env["task"], "cheap", None, lambda *a: (False, f"it printed {SECRET}"),
+                                    review_text(rec, "NO FINDINGS"), verdict_text(rec, "VERDICT: PASS"), retry=True)
+    assert status == "blocked" and SECRET not in message and "looks like an API key" in message
+    written = [p for p in env["logs"].glob("*.md")]
+    assert len(written) >= 4 and not [p.name for p in written if SECRET in p.read_text(encoding="utf-8")]
+
+
+def test_the_diagnosis_is_not_sent_secrets(tmp_path):
+    repo = local_repo(tmp_path)
+    (Path(repo) / "app.py").write_text(f"key = '{SECRET}'\n", encoding="utf-8")
+    (Path(repo) / ".env").write_text("DB=postgres://me:hunter2@db\n", encoding="utf-8")
+    prompt, _ = loop._unblock_prompt("t.md", f"task {SECRET}", "why", "", "", "", "", "", "", loop._unblock_diff(str(repo), "main"), "main")
+    assert SECRET not in prompt and "hunter2" not in prompt and "app.py" in prompt and ".env" in prompt
+
+
+def test_run_logs_are_cleaned_as_they_are_written(tmp_path, monkeypatch):
+    (tmp_path / ".agentops").mkdir()
+    line = json.dumps({"type": "text", "part": {"type": "text", "text": f"found {SECRET}"}})
+    monkeypatch.setattr(loop.shutil, "which", lambda name: name)
+    monkeypatch.setattr(loop.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, line + "\n", ""))
+    loop.opencode_verdict(str(tmp_path), "m/x", "q", str(tmp_path / "log.jsonl"))
+    text = (tmp_path / "log.jsonl").read_text(encoding="utf-8")
+    assert SECRET not in text and json.loads(text)["part"]["text"] == "found [removed: looks like an API key]"

@@ -24,19 +24,53 @@ IGNORED = {"opencode.json"}
 IGNORED_PREFIXES = (".agentops/",)
 IGNORED_PARTS = ("__pycache__/", ".pytest_cache/", ".ruff_cache/")
 IGNORED_SUFFIXES = (".pyc",)
-SECRET_PATTERNS = [
-    re.compile(p) for p in (
-        r"sk-[A-Za-z0-9_-]{20,}",               # OpenAI / OpenRouter style keys
-        r"(?i)(api[_-]?key|secret|token|password)\s*[:=]\s*['\"][^'\"]{12,}['\"]",
-        r"ghp_[A-Za-z0-9]{30,}", r"github_pat_[A-Za-z0-9_]{30,}",
-        r"AKIA[0-9A-Z]{16}",                    # AWS access key id
-        r"cfut_[A-Za-z0-9]{20,}|cfat_[A-Za-z0-9]{20,}",   # Cloudflare tokens
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-    )
-]
+SECRETS = [(kind, re.compile(p)) for kind, p in (
+    ("an API key", r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}"),       # OpenAI / OpenRouter style; not the end of "task-..."
+    ("a GitHub token", r"gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"),
+    ("an AWS key", r"AKIA[0-9A-Z]{16}"),
+    ("a Cloudflare token", r"cf[ua]t_[A-Za-z0-9]{20,}"),
+    ("a private key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    ("a password", r"(?i)(?P<before>(?:api[_-]?key|secret|token|password)\s*[:=]\s*['\"])(?!\[removed:)[^'\"]{12,}(?P<after>['\"])"),
+)]
+SECRET_PATTERNS = [p for _, p in SECRETS]
+# only for taking out of text: what follows a private key's first line, and a sign-in header, which code may well mention
+REDACT = [("a private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?!-----)[\w+/=:,.\s-])*(?:-----END [A-Z ]*PRIVATE KEY-----)?")),
+          ("a sign-in token", re.compile(r"(?i)(?P<before>\bbearer\s+)[A-Za-z0-9._~+/=-]{20,}")), *SECRETS]
 SECRET_ENV = re.compile(
     r"(GH_|GITHUB_|FLY_|AWS_|AZURE_|LITESTREAM_|ADMIN_TOKEN|SENTRY_|OPENROUTER_|ANTHROPIC_|"
     r"CF_|CLOUDFLARE_|OPENAI_|CODEX_API_KEY|CLAUDE_CODE_\w*TOKEN)", re.IGNORECASE)
+
+
+def redact(text):
+    """The text without what looks like a credential: for reports, logs and prompts."""
+    for kind, pattern in REDACT:
+        def cover(found, kind=kind):
+            around = found.groupdict()
+            return f"{around.get('before') or ''}[removed: looks like {kind}]{around.get('after') or ''}"
+        text = pattern.sub(cover, text)
+    return text
+
+
+def _clean(value, name=""):
+    if isinstance(value, dict):
+        return {k: _clean(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clean(v) for v in value]
+    if not isinstance(value, str):
+        return value
+    if len(value) >= 12 and " " not in value and re.search(r"(?i)(api[_-]?key|secret|token|password)$", str(name)):
+        return "[removed: looks like a password]"
+    return redact(value)
+
+
+def redact_line(line):
+    """The same for one line of a run's log, which stays the JSON it was."""
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return redact(line)
+    clean = _clean(event)
+    return line if clean == event else json.dumps(clean, ensure_ascii=False) + ("\n" if line.endswith("\n") else "")
 
 
 def safe_env():
@@ -81,21 +115,31 @@ def overlap(one, other):
 
 
 def added_lines(worktree, files):
+    """(file, line number, text) of every added line."""
     out = []
-    diff = git(worktree, "diff", "--unified=0", "HEAD", "--", *files) if files else ""
-    out += [l[1:] for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++")]
+    diff = git(worktree, "diff", "--no-color", "--no-ext-diff", "--unified=0", "HEAD", "--", *files) if files else ""
+    name, number, left = "", 0, 0
+    for line in diff.split("\n"):
+        hunk = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line) if left <= 0 else None
+        if hunk:
+            number, left = int(hunk[1]), int(hunk[2] or 1)
+        elif left > 0 and line.startswith("+"):          # counted, so that added text cannot pass for a header
+            out.append((name, number, line[1:]))
+            number, left = number + 1, left - 1
+        elif left <= 0 and line.startswith("+++ "):
+            name = re.sub(r"^b/", "", line[4:].strip().strip('"'))
     for f in files:   # untracked files are not in `git diff`
         if git(worktree, "ls-files", "--error-unmatch", f).strip() == "":
             try:
                 with open(f"{worktree}/{f}", encoding="utf-8", errors="replace") as fh:
-                    out += fh.read().splitlines()
+                    out += [(f, i, line) for i, line in enumerate(fh.read().splitlines(), 1)]
             except (OSError, IsADirectoryError):
                 pass
     return out
 
 
 def look(worktree, task):
-    """(changed files, what is out of bounds, what looks like a credential), without running anything."""
+    """(changed files, what is out of bounds, where something looks like a credential), without running anything."""
     files, scope, secrets = changed_files(worktree), [], []
     for f in files:
         if matches(f, ALWAYS_FORBIDDEN_UNLIFTABLE) or matches(
@@ -103,10 +147,10 @@ def look(worktree, task):
             scope.append(f"forbidden: {f}")
         elif not matches(f, task["allowed"]):
             scope.append(f"outside allowed paths: {f}")
-    for line in added_lines(worktree, files):
-        for p in SECRET_PATTERNS:
-            if p.search(line):
-                secrets.append(line.strip()[:120])
+    for file, number, line in added_lines(worktree, files):
+        kind = next((kind for kind, p in SECRETS if p.search(line)), None)
+        if kind:                                 # the place only: a report that repeats it is one more copy
+            secrets.append(f"{file} line {number} looks like {kind}")
     return files, scope, secrets
 
 
@@ -118,7 +162,7 @@ def run(worktree, task):
         try:
             r = subprocess.run(cmd, shell=True, cwd=worktree, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=900, env=safe_env())
-            out = (r.stdout + r.stderr).strip().splitlines()
+            out = redact(r.stdout + r.stderr).strip().splitlines()
             report["checks"].append({"cmd": cmd, "ok": r.returncode == 0, "tail": out[-25:]})
         except subprocess.TimeoutExpired:
             report["checks"].append({"cmd": cmd, "ok": False, "tail": ["timed out after 900 s"]})
