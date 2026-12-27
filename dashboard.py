@@ -572,7 +572,7 @@ def taskfiles(repos, records=()):
         repo, _, name = task_id.partition("/")
         key = usage.task_key(path)
         folder = os.path.dirname(key)
-        if folder not in plans and os.path.isfile(os.path.join(os.path.dirname(path), "PLAN.md")):
+        if folder not in plans and plan.is_plan(os.path.dirname(path)):
             plans[folder] = usage.spent(by_folder.get(folder, []))
         out.append({"repo": repo, "name": name, "spent": usage.spent(by_task.get(key, [])), "plan_spent": plans.get(folder),
                     "title": task["title"], "type": task["type"], "after": task["after"], "status": task["status"], "from": task["from"],
@@ -1123,6 +1123,13 @@ def change_settings(action, name, fields):
     return True, "saved"
 
 
+def _done(path):
+    try:
+        return load_task(path)["status"] == "done"
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+
+
 def act(action, run_id, text=None, **fields):
     """Stops or re-runs one worker run, answers a blocked task, or works the Tasks tab and its New task form.
     Returns (ok, message). Ids are only compared against ids the server lists itself, never used as a path."""
@@ -1159,11 +1166,17 @@ def act(action, run_id, text=None, **fields):
             return True, "queued for the watcher" + ("" if watcher_running() else
                                                       " (no watcher is running: start python loop.py --watch)")
         if action == "start":
-            count = plan.start(os.path.dirname(path)) if status == "planned" else 0
-            if not count:
+            if status != "planned":
                 return False, "only a planned task can be started"
-            return True, f"{count} tasks queued for the watcher" + ("" if watcher_running() else
-                                                                   " (no watcher is running: start python loop.py --watch)")
+            beside = os.path.dirname(path)
+            if plan.is_plan(beside):
+                count, waits = plan.start(beside), []
+            else:                                        # tasks that only share a folder were never one plan
+                set_status(path, "todo")
+                count, waits = 1, [name for name in load_task(path)["after"] if not _done(os.path.join(beside, name + ".md"))]
+            return True, (f"{count} task{'s' * (count != 1)} queued for the watcher"
+                          + (f". It starts after {', '.join(waits)}, which you start yourself" if waits else "")
+                          + ("" if watcher_running() else " (no watcher is running: start python loop.py --watch)"))
         if status not in ("todo", "planned"):
             return False, "only a planned or todo task can be cancelled"
         set_status(path, "cancelled")

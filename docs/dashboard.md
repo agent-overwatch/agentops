@@ -39,7 +39,8 @@ problem that stopped several tasks, such as the same failing check, is one line 
 - **A question from a Claude Code or OpenCode session** has to be answered in that app; the line shows what it asks.
 - **Finished and checked**: a run `loop.py` marked ready. **See the change** opens it on the Changes page. One part of a plan does not ask: the
   plan's last task holds the whole change.
-- **Plan ready to read**: **Start the plan** hands its tasks to the watcher.
+- **Plan ready to read**: **Start the plan** hands all its tasks to the watcher. A plan is a folder with a `PLAN.md`; a waiting task
+  anywhere else has **Start**, which starts that task only.
 - A stopped task has **Try again**, a failed run **Run it again** (same task, tier and folder) and a running worker **Stop**. All ask first.
 
 **Dismiss** hides a line that waits for you until something new is asked; **Show again** at the bottom brings back what you dismissed.

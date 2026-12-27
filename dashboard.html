@@ -539,7 +539,7 @@ function tasklist(d) {
       <div class="small">${esc(id(t))}${t.after.length ? ', after ' + esc(t.after.join(', ')) : ''}${t.from ? ', from ' + from(t) : ''}</div>
       ${t.reason ? `<div>${esc(t.reason)}</div>` : ''}${t.result ? `<div class="small">${esc(t.result)}</div>` : ''}${logLink(t)}</div>
       <div class="end">${t.status === 'blocked' || t.status === 'cancelled' ? button('retry', id(t), 'Try again', '') : ''}${
-      t.status === 'planned' && first(t) ? button('start', id(t), t.plan ? 'Start the plan' : 'Start', 'main') : ''}${
+      t.status === 'planned' && (!t.plan || first(t)) ? button('start', id(t), t.plan ? 'Start the plan' : 'Start', 'main') : ''}${
       t.status === 'todo' || t.status === 'planned' ? button('cancel', id(t), 'Cancel', '') : ''}${
       t.spent?.calls ? `<div class="small" title="${esc(tokens(t.spent))}">list price ${esc(listed(t.spent))}</div>` : ''}</div></div>`).join('')).join('') ||
     '<div class="dim">No task files waiting, running or finished today.</div>');
@@ -1004,6 +1004,7 @@ const ASK = {rerun: 'Run this task again? It edits the same folder and paid mode
   retry: 'Queue this task again? It goes on in the same folder if it has one, and paid models cost money.',
   change: 'Write a small follow-up task for this? The watcher starts it, and paid models cost money.',
   start: 'Start every task of this plan? The watcher picks them up and paid models cost money.',
+  start_one: 'Start this task? The watcher picks it up and paid models cost money.',
   cancel: 'Cancel this task? The watcher will leave it alone.',
   open_pr: 'Push the branch and open a pull request?', change_pr: 'Push the branch and open a pull request?',
   fit_change: 'Have an agent put both together? It works on a branch of its own, and paid models cost money.',
@@ -1082,7 +1083,7 @@ async function send(b) {
   }
   if (act === 'merge_change') body.value = b.dataset.into;
   const sure = act === 'merge_change' ? `Merge this into ${b.dataset.into} on this computer? Nothing is pushed.` : b.dataset.text ? `Answer "${b.dataset.text}"? The worker goes on with it and paid models cost money.` :
-    act === 'retry' && id.includes(',') ? `Queue these ${id.split(',').length} tasks again? They go on in the same folders, and paid models cost money.` : ASK[act];
+    act === 'retry' && id.includes(',') ? `Queue these ${id.split(',').length} tasks again? They go on in the same folders, and paid models cost money.` : ASK[act === 'start' && b.textContent === 'Start' ? 'start_one' : act];
   if (sure && !confirm(sure)) return;
   b.disabled = true;
   try {

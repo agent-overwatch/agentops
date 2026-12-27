@@ -779,12 +779,31 @@ def test_a_plan_is_started_as_a_whole(tmp_path, monkeypatch):
     repo = task_repo(tmp_path, monkeypatch)
     folder = repo / "tasks" / "export"
     folder.mkdir(parents=True)
+    (folder / "PLAN.md").write_text("# the plan", encoding="utf-8")
     for name in ("export-a", "export-b"):
         (folder / f"{name}.md").write_text(f"---\ntitle: {name}\nstatus: planned\n---\nx\n", encoding="utf-8")
     ok, message = dashboard.act("start", "r/export/export-a")
     assert ok and message.startswith("2 tasks queued")
     assert [dashboard.load_task(str(folder / f"export-{x}.md"))["status"] for x in "ab"] == ["todo", "todo"]
     assert dashboard.act("start", "r/export/export-a")[0] is False
+
+
+def test_start_on_a_task_of_no_plan_starts_only_that_one(tmp_path, monkeypatch):
+    repo = task_repo(tmp_path, monkeypatch)
+    folder = repo / "tasks" / "ideas"
+    folder.mkdir(parents=True)
+    for name, after in (("one", ""), ("two", "after: one\n"), ("three", "")):
+        (folder / f"{name}.md").write_text(f"---\ntitle: {name}\nstatus: planned\n{after}---\nx\n", encoding="utf-8")
+    status = lambda: [dashboard.load_task(str(folder / f"{x}.md"))["status"] for x in ("one", "two", "three")]
+    ok, message = dashboard.act("start", "r/ideas/three")
+    assert ok and message.startswith("1 task queued") and status() == ["planned", "planned", "todo"]
+    ok, message = dashboard.act("start", "r/ideas/two")
+    assert ok and "after one" in message and status() == ["planned", "todo", "todo"]
+
+
+def test_the_page_offers_to_start_each_task_that_is_in_no_plan():
+    assert "status === 'planned' && (!t.plan || first(t))" in dashboard.PAGE
+    assert "start_one: 'Start this task?" in dashboard.PAGE
 
 
 def test_open_pr_needs_a_ready_marker(tmp_path, monkeypatch):
