@@ -7,8 +7,9 @@ Run these from the repository folder. Stop and tell the user when a step needs t
 1. Ask which models to use: **GitHub Copilot only** (usual at work), OpenRouter with Claude Code, Claude Code
    for everything, or a local model.
 2. `python -m pip install -r requirements.txt`, then `python agentops.py init --provider copilot` (or `openrouter`,
-   `claude`, `local`). It writes `~/.agentops/config.yaml` unless there is one, and lists repositories with a `tasks/` folder to
-   add with `--repo name=path`.
+   `claude`, `local`). It writes `~/.agentops/config.yaml` unless there is one. Ask which projects to hand work to, and give each one
+   as `--repo name=path` in that same command: once the file is there, `--repo` changes nothing. The user adds later ones on the
+   dashboard's Settings page. A project needs git and one commit; that page can set up both. It needs no `tasks/` folder yet.
 3. `python agentops.py connect all` hooks up Claude Code and OpenCode, whichever are installed. Ask the user before making OpenCode
    start with the agentops agent (`python setup_opencode.py --default`).
 4. `python agentops.py doctor` (add `--copilot` for Copilot only). Act on each line starting with ✗, and tell the user about each
@@ -16,6 +17,11 @@ Run these from the repository folder. Stop and tell the user when a step needs t
 5. Prove the sign-in with one real request, such as `opencode run -m github-copilot/gpt-6-luna "Reply OK"`. A "not licensed"
    error means the signed-in GitHub account has no Copilot seat.
 6. `python -m pip install pytest` and `python -m pytest -q tests` should pass.
+7. Start it: nothing runs until the watcher does. Ask the user first, as this also starts both at every Windows sign-in:
+   `powershell -ExecutionPolicy Bypass -File .\autostart.ps1`. It should end with `page status: 200`. If they do not want that, ask
+   them to run `python dashboard.py` and `python loop.py --watch`, each in a terminal of its own that stays open.
+8. Tell the user what to do next: with OpenCode, close it, open it again in their project and switch to the `agentops` agent
+   (Tab); with Claude Code, start a new session there and ask it to hand the work to AgentOps. The dashboard is at http://127.0.0.1:8777.
 
 ## MCP servers for investigation (only if the user wants them)
 
