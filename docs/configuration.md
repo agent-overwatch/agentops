@@ -38,7 +38,7 @@ roles:
 
 What each harness allows:
 
-| | Coder and reviewer of a change | Everyone else |
+| | Coder | Everyone else, also the first reviewer of a change |
 |---|---|---|
 | OpenCode | edits in the worktree only; no web; no git commit or push, `gh`, `az`, `curl`, package installs | read, search |
 | Claude Code | the same list of refused commands; edits in the worktree only; no web, no MCP servers | read, search |

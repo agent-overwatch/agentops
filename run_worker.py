@@ -13,6 +13,8 @@ What it does:
   6. writes logs/<task>-<time>.result.md: status, worker summary, gate, checks, cost; the readable record of the run
 Programs the worker or a check left running are stopped at the end and named in the result (leftovers.py).
 The worker never commits or pushes; loop.py reviews the diff and decides.
+With --tier review (review.py starts it so) the run can only read, there is no gate, and its answer becomes
+<worktree>/.agentops/REVIEW.md when it is a review. Otherwise the next model is asked.
 """
 import argparse
 import datetime as dt
@@ -47,11 +49,22 @@ Rules:
 - Prefer small, readable code that matches the existing style. Do not delete or weaken existing tests.
 - When finished, reply with: a short summary, the files you changed, and the output of the final check run.
 """
+REVIEWER = """You are the first reviewer of a change that someone else made. You can read this folder and nothing else.
+"""
 # Ponytail (github.com/DietrichGebert/ponytail): smallest complete change, no extras nobody asked for
 PONYTAIL = "\n" + open(os.path.join(HERE, "templates", "ponytail.md"), encoding="utf-8").read()
 
 
-def prepare(worktree, task, notes, extra):
+def as_review(said):
+    """The answer when it is a review: findings, or the bare line that means a clean one. None for anything else."""
+    said = said.strip()
+    if re.search(r"^\s*(#+ |\d+[.)] |[-*] )\S", said, re.MULTILINE):
+        return said
+    last = said.splitlines()[-1] if said else ""
+    return "NO FINDINGS" if last.strip("`*_. ").upper() == "NO FINDINGS" else None
+
+
+def prepare(worktree, task, notes, extra, reader=False):
     shutil.copy(os.path.join(HERE, "templates", "opencode.json"), os.path.join(worktree, "opencode.json"))
     cfg_path = os.path.join(worktree, "opencode.json")
     cfg = json.load(open(cfg_path, encoding="utf-8"))
@@ -62,6 +75,8 @@ def prepare(worktree, task, notes, extra):
         cfg["mcp"] = extra["tools"]
     if extra["skills"]:          # the listed ones are in the prompt: no others
         cfg["permission"]["skill"] = {"*": "deny"}
+    if reader:
+        cfg["permission"] = harness.reader_rules(f"{name}_*" for name in extra["tools"])
     json.dump(cfg, open(cfg_path, "w", encoding="utf-8"), indent=2)
     exclude = subprocess.run(["git", "-C", worktree, "rev-parse", "--git-path", "info/exclude"],
                              capture_output=True, text=True).stdout.strip()
@@ -83,7 +98,7 @@ def prepare(worktree, task, notes, extra):
         os.remove(review)
 
 
-def run_model(model, worktree, prompt, log_path, timeout, stall, meta):
+def run_model(model, worktree, prompt, log_path, timeout, stall, meta, reader=False):
     """Returns (status, summary) with status 'done', 'stalled', 'error' or 'timeout'."""
     config.check_provider(MODELS, model)
     # The full prompt goes in a file: on Windows the command runs through cmd.exe, which cuts an argument at the
@@ -91,12 +106,14 @@ def run_model(model, worktree, prompt, log_path, timeout, stall, meta):
     prompt_file = os.path.join(worktree, ".agentops", "prompt.md")
     with open(prompt_file, "w", encoding="utf-8") as f:
         f.write(prompt)
-    message = ("Read the attached file .agentops/prompt.md: it contains your rules and your task. "
-               "Do the task now using your tools, then reply with the summary it asks for.")
+    message = ("Read the attached file .agentops/prompt.md: it contains your rules and your task. Do the task now using "
+               f"your tools, then reply with the {'review' if reader else 'summary'} it asks for.")
     runner, name = config.split_model(model)
     opencode = runner == "opencode"
-    cmd = (["opencode", "run", "-m", name, "--dir", worktree, "--auto", "--format", "json",
-            "--file", prompt_file, "--", message] if opencode else harness.worker_command(runner, name, worktree))
+    cmd = (["opencode", "run", "-m", name, "--dir", worktree, *([] if reader else ["--auto"]), "--format", "json",
+            "--file", prompt_file, "--", message] if opencode
+           else harness.reader_command(runner, name, worktree, live=True) if reader
+           else harness.worker_command(runner, name, worktree))
     env = harness.env(runner)
     stats = {"cost": 0.0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0, "steps": 0, "tools": 0,
              "text": "", "errors": []}
@@ -124,7 +141,7 @@ def run_model(model, worktree, prompt, log_path, timeout, stall, meta):
                     stats["errors"].append(line.strip()[:240])
         threading.Thread(target=read_err, daemon=True).start()
 
-        def reader():
+        def read_out():
             for line in p.stdout:
                 found = harness.events(runner, line)
                 log.write(line if opencode else "".join(json.dumps(e) + "\n" for e in found))
@@ -153,7 +170,7 @@ def run_model(model, worktree, prompt, log_path, timeout, stall, meta):
             elif kind == "text":
                 stats["text"] = part.get("text", "")
 
-        th = threading.Thread(target=reader, daemon=True)
+        th = threading.Thread(target=read_out, daemon=True)
         th.start()
         status = "done"
         while p.poll() is None:
@@ -228,7 +245,11 @@ def main():
         extra = extras.combine(MODELS["extras"][role], chosen, MODELS["knowledge_bases"])
     except (OSError, ValueError) as exc:
         sys.exit(f"worker: {exc}")
-    prepare(worktree, task, a.notes, extra)
+    reviewing, found = role == "reviewer", None
+    prepare(worktree, task, a.notes, extra, reviewing)
+    review_path = os.path.join(worktree, ".agentops", "REVIEW.md")       # hidden from git, so it can't be committed
+    if reviewing and os.path.exists(review_path):
+        os.remove(review_path)                                           # of an earlier round
     if role == "coder":
         with open(saved, "w", encoding="utf-8") as f:
             json.dump(chosen, f)
@@ -240,7 +261,7 @@ def main():
     slug = re.sub(r"[^a-z0-9]+", "-", os.path.splitext(os.path.basename(a.task))[0].lower())
     log_path = new_log(os.path.join(HERE, "logs"), slug)
     # the task goes into the prompt itself: weaker models often won't open a file they're only pointed at
-    prompt = RULES + ("" if a.no_ponytail else PONYTAIL) + added + "\n\n# Your task (also saved as .agentops/task.md)\n\n" + task["body"]
+    prompt = (REVIEWER if reviewing else RULES) + ("" if a.no_ponytail else PONYTAIL) + added + "\n\n# Your task (also saved as .agentops/task.md)\n\n" + task["body"]
     context = os.path.join(worktree, ".agentops", "context.md")     # loop.py puts the findings of earlier tasks here
     if role == "coder" and os.path.isfile(context):
         with open(context, encoding="utf-8") as f:
@@ -248,7 +269,8 @@ def main():
     if a.notes:
         prompt += ("\n\n# Fix these problems from the last review (also in .agentops/review.md)\n\n"
                    + open(a.notes, encoding="utf-8").read())
-    prompt += "\n\nStart working now: use your tools to edit files and run the checks. Do not just acknowledge."
+    prompt += ("\n\nStart now: read the change, then answer with the review and nothing else." if reviewing else
+               "\n\nStart working now: use your tools to edit files and run the checks. Do not just acknowledge.")
     total = 0.0
     final = None
     status = "failed"
@@ -266,7 +288,12 @@ def main():
                                 "notes": a.notes and os.path.abspath(a.notes), "ponytail": not a.no_ponytail,
                                 "session": session_id(),
                                 "given": extras.given(extra) + ["lessons"] * os.path.isfile(extras.lessons_path(worktree)),
-                                "skills": extra["skills"] + ([] if a.no_ponytail else ["ponytail"])})
+                                "skills": extra["skills"] + ([] if a.no_ponytail else ["ponytail"])}, reviewing)
+        found = as_review(st["text"]) if reviewing and status == "done" else None
+        if reviewing and status == "done" and not found:
+            status = "no review"
+            with open(log_path, "a", encoding="utf-8") as log:
+                log.write(json.dumps({"type": "agentops_end", "model": model, "status": status, "seconds": st["seconds"]}) + "\n")
         total += st["cost"]
         record_usage(role, model, st, a.task, log_path)
         say(f"worker: {model} -> {status} in {st['seconds']}s, {st['steps']} steps, {st['tools']} tool calls, "
@@ -280,9 +307,15 @@ def main():
     say(f"worker: total cost ${total:.4f}; log {log_path}")
     if final and final["text"]:
         say("---- worker summary ----\n" + final["text"].strip()[:3000] + "\n------------------------")
-    report = gate.run(worktree, task)
-    with open(log_path, "a", encoding="utf-8") as log:
-        log.write(json.dumps({"type": "agentops_gate", "ok": bool(final) and report["ok"]}) + "\n")
+    if reviewing:                    # it changed nothing, so there is nothing for the gate to look at
+        report = {"ok": bool(found), "files": [], "scope": [], "secrets": [], "checks": []}
+        if found:
+            with open(review_path, "w", encoding="utf-8") as f:
+                f.write(found)
+    else:
+        report = gate.run(worktree, task)
+        with open(log_path, "a", encoding="utf-8") as log:
+            log.write(json.dumps({"type": "agentops_gate", "ok": bool(final) and report["ok"]}) + "\n")
     say(f"GATE {'PASS' if report['ok'] else 'FAIL'}: {len(report['files'])} files changed")
     for f in report["files"]:
         say(f"   {f}")

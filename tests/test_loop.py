@@ -1482,7 +1482,7 @@ def test_the_watcher_follows_the_settings_while_it_runs(tmp_path, monkeypatch, c
         loop.follow_settings(None, set())                                            # at the start it still says so and stops
 
 
-@pytest.mark.parametrize("tier, final", [("b-gone", None), (None, "openrouter/z-ai/glm-5.4")])
+@pytest.mark.parametrize("tier, final", [("b-gone", None), ("review", None), (None, "openrouter/z-ai/glm-5.4")])
 def test_a_model_the_settings_leave_out_stops_the_task_before_anything_starts(env, monkeypatch, tier, final):
     path = env["tmp"] / "only.yaml"
     path.write_text("providers: [github-copilot]\nroles:\n" + "".join(

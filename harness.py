@@ -50,6 +50,12 @@ def denied_commands():
     return [pattern for pattern, rule in rules.items() if rule == "deny"]
 
 
+def reader_rules(allowed=()):
+    """OpenCode's permissions for a run that only reads. Started without --auto, so whatever is not allowed is refused."""
+    return {"*": "deny", "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny"}, "glob": "allow", "grep": "allow",
+            "list": "allow", **{name: "allow" for name in allowed}}       # after "*": the last match wins
+
+
 def _claude(model, *rest):
     # local settings only: user settings load plugins, hooks and the skill list these runs do not need
     return [program("claude-code"), "-p", "--model", model, "--strict-mcp-config", "--setting-sources", "local",
@@ -71,11 +77,11 @@ def worker_command(harness, model, worktree):
                    "--tools", READ_TOOLS + ",Edit,Write,Bash", "--allowedTools", "Bash", "--disallowedTools", *denied)
 
 
-def reader_command(harness, model, folder):
-    """The command for a run that only reads."""
+def reader_command(harness, model, folder, live=False):
+    """The command for a run that only reads. `live` prints every step as it happens, as a worker's run does."""
     if harness == "codex":
         return _codex(model, folder, "read-only")
-    return _claude(model, "--output-format", "json", "--tools", READ_TOOLS)
+    return _claude(model, "--output-format", *(("stream-json", "--verbose") if live else ("json",)), "--tools", READ_TOOLS)
 
 
 def _step(tokens, read, write, hour=0, reason="stop"):

@@ -356,7 +356,7 @@ def run_loop(repo, task_path, tier, final_model, worker, review, verdict, base=N
         task = load_task(task_path)
         before, answers = _settled(slug, task_path)
         tier = tier or task["tier"]
-        if tier not in cfg["tiers"]:             # said now: a worker would only fail on it, twice
+        if tier not in cfg["tiers"] or tier == "review":             # said now: a worker would only fail on it, twice
             raise _Blocked(f"task: no tier named {tier} in the settings: one of {', '.join(t for t in cfg['tiers'] if t != 'review')}")
         if final_model:
             try:
@@ -680,11 +680,8 @@ def opencode_verdict(worktree, model, text=VERDICT_PROMPT, log=None, mcp=None, a
     """The same final review through OpenCode, allowed to read the worktree and nothing else."""
     cfg = config.load()
     config.check_provider(cfg, model)
-    rules = {"*": "deny", "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny"},
-             "glob": "allow", "grep": "allow", "list": "allow"}
-    rules.update({name: "allow" for name in allowed})    # after "*": the last match wins
     with open(os.path.join(worktree, "opencode.json"), "w", encoding="utf-8") as f:
-        json.dump({"share": "disabled", "autoupdate": False, "small_model": model, "permission": rules,
+        json.dump({"share": "disabled", "autoupdate": False, "small_model": model, "permission": harness.reader_rules(allowed),
                    **config.opencode_limits(cfg)}, f)
     prompt = os.path.join(worktree, ".agentops", "verdict-prompt.md")
     with open(prompt, "w", encoding="utf-8") as f:
