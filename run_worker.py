@@ -58,10 +58,10 @@ PONYTAIL = "\n" + open(os.path.join(HERE, "templates", "ponytail.md"), encoding=
 def as_review(said):
     """The answer when it is a review: findings, or the bare line that means a clean one. None for anything else."""
     said = said.strip()
-    if re.search(r"^\s*(#+ |\d+[.)] |[-*] )\S", said, re.MULTILINE):
-        return said
-    last = said.splitlines()[-1] if said else ""
-    return "NO FINDINGS" if last.strip("`*_. ").upper() == "NO FINDINGS" else None
+    clean = bool(said) and said.splitlines()[-1].strip("`*_. ").upper() == "NO FINDINGS"
+    if clean and not re.search(r"^\s*\d+[.)] \S", said, re.MULTILINE):      # a numbered problem counts, whatever the last line says
+        return "NO FINDINGS"
+    return said if re.search(r"^\s*(#+ |\d+[.)] |[-*] )\S", said, re.MULTILINE) else None
 
 
 def prepare(worktree, task, notes, extra, reader=False):

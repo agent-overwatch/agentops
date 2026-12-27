@@ -95,6 +95,7 @@ def test_the_next_model_reviews_when_the_first_gives_none(review):
     ("NO FINDINGS", "NO FINDINGS"), ("`NO FINDINGS`\n", "NO FINDINGS"), ("I read the diff.\n\nNO FINDINGS", "NO FINDINGS"),
     (FOUND, FOUND), ("1. app.py:3 breaks", "1. app.py:3 breaks"), ("- app.py:3 breaks", "- app.py:3 breaks"),
     ("1. app.py:3 breaks\n\nNO FINDINGS", "1. app.py:3 breaks\n\nNO FINDINGS"),       # says both: the problem counts
+    ("I read:\n- app.py\n- the tests\n\nNO FINDINGS", "NO FINDINGS"), ("## In plain words\n\nNO FINDINGS", "NO FINDINGS"),
     ("Done.", None), ("", None), ("There may be no findings here", None)])
 def test_what_counts_as_a_review(said, kept):
     assert run_worker.as_review(said) == kept
